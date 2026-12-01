@@ -8,6 +8,7 @@
 #include <dev/console.h>
 #include <kernel/idt.h>
 #include <kernel/tss.h>
+#include <kernel/boot_info.h>
 #include <kernel/fork.h>
 #include <kernel/exit.h>
 #include <kernel/thread.h>
@@ -17,13 +18,17 @@
 void init_all() {
     serial_init();
     init_video();
+    if (boot_info.magic != BOOT_INFO_MAGIC) {
+        PANIC("init_all: the boot loader passed no boot_info");
+    }
+    gdt_init();
     idt_install();
-    mem_init();
-    console_init();
+    mem_init(boot_info.mem_bytes);
+    console_init();     // printk needs the console lock from here on
+    printk("memory: %d MB, disks: %d\n", boot_info.mem_bytes >> 20, boot_info.disk_count);
     thread_init();
-    tss_init();
     open_intr();
-    ide_init();
+    ide_init(boot_info.disk_count);
     filesys_init();
 
     printk("MayOS\n");

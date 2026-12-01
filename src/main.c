@@ -1,34 +1,19 @@
-#include <fs/fs.h>
-#include <fs/dir.h>
 #include <system.h>
-#include <dev/ide.h>
 #include <lib/debug.h>
-#include <lib/printk.h>
-#include <kernel/tss.h>
 #include <kernel/init.h>
-#include <dev/console.h>
-#include <dev/keyboard.h>
-#include <kernel/memory.h>
 #include <kernel/thread.h>
-#include <kernel/process.h>
-#include <kernel/interrupt.h>
+#include <kernel/boot_info.h>
 
+#define KERNEL_VIRT_BASE 0xc0000000     // low memory is mapped here too
 
-int main() {
+struct boot_info boot_info;
+
+/* Called by start.s with the physical address of the loader's boot_info. */
+void kernel_main(uint32_t boot_info_phys) {
+    // keep a copy: the loader's memory isn't ours to keep
+    boot_info = *(struct boot_info*)(uintptr_t)(KERNEL_VIRT_BASE + boot_info_phys);
+
     init_all();
-
-    // uint32_t file_size = 12436;
-    // uint32_t sec_cnt = DIV_ROUND_UP(file_size, 512);
-    // disk* sda = &channels[0].devices[0];
-    // void* prog_buf = sys_malloc(file_size);
-    // ide_read(sda, 300, prog_buf, sec_cnt);
-    // int32_t fd = sys_open("/a", O_CREAT|O_RDWR);
-    // if(fd != -1) {
-    //     if(sys_write(fd, prog_buf, file_size) == -1) {
-    //         printk("file write error!\n");
-    //         while(1);
-    //     }
-    // }
 
     cls();
     print_logo();
@@ -37,7 +22,4 @@ int main() {
      * filesystem and prints its own prompt. */
     thread_start_init();
     thread_exit(running_thread(), true);
-    return 0;
 }
-
-

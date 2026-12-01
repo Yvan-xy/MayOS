@@ -400,9 +400,8 @@ static bool print_partition_info(list_elem* pelem, intptr_t arg UNUSED) {
 #endif
 
 // init disk data structure
-void ide_init() {
+void ide_init(uint32_t hd_cnt) {    // hd_cnt: disks the firmware found
     printk("ide_init start\n");
-    uint8_t hd_cnt = *((uint8_t *)(0x475)); // get the number of the disk
     ASSERT(hd_cnt > 0);
     channel_cnt = DIV_ROUND_UP(hd_cnt, 2); // calc ide channels number because one ide channel contains two disks
     PIDE_CHANNEL channel;

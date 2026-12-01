@@ -64,7 +64,7 @@ typedef struct _arena {
 #define DESC_CNT 7                  // Number of descriptors 16 ~ 1024
 
 extern struct pool kernel_pool, user_pool;
-void mem_init(void);
+void mem_init(uint32_t mem_bytes);
 void block_desc_init(mem_block_desc* desc_array);
 
 uint32_t* pte_ptr(uint32_t vaddr);

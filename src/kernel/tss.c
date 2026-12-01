@@ -54,8 +54,24 @@ static struct gdt_desc make_gdt_desc(uint32_t *desc_addr, uint32_t limit,
     return desc;
 }
 
-// create tss in gdt, and reload gdt
-void tss_init() {
+/* The kernel's GDT. The selectors in system.h index it:
+ * 1 kernel code, 2 kernel data, 4 TSS, 5 user code, 6 user data (3 was the
+ * boot loader's video segment and stays empty). */
+#define GDT_ENTRIES 7
+static struct gdt_desc gdt[GDT_ENTRIES];
+
+struct gdt_ptr {
+    uint16_t limit;
+    uint32_t base;
+} __attribute__((packed));
+
+#define GDT_CODE_ATTR_LOW_DPL0 ((DESC_P << 7) + (DESC_DPL_0 << 5) + (DESC_S_CODE << 4) + DESC_TYPE_CODE)
+#define GDT_DATA_ATTR_LOW_DPL0 ((DESC_P << 7) + (DESC_DPL_0 << 5) + (DESC_S_DATA << 4) + DESC_TYPE_DATA)
+
+/* Load the kernel's own GDT and TSS, replacing the boot loader's GDT: flat
+ * 4 GB code and data segments for ring 0 and ring 3, and the TSS that gives
+ * the kernel stack (esp0) for traps from ring 3. */
+void gdt_init(void) {
     uint32_t tss_size = sizeof(tss);
     memset(&tss, 0, tss_size);
     tss.ss0 = SELECTOR_K_STACK;
@@ -63,21 +79,22 @@ void tss_init() {
      * IOPL 0, every in/out in ring 3 raises #GP. */
     tss.io_base = tss_size;
 
-    // gdt base addr:0x900
-    // tss (4th pos) addr: 0x90+0x20
-    // TSS DPL:0 in GDT
-    *((struct gdt_desc *)0xc0000920) = make_gdt_desc(
-                                           (uint32_t *)&tss, tss_size - 1, TSS_ATTR_LOW, TSS_ATTR_HIGH);
+    memset(gdt, 0, sizeof(gdt));
+    gdt[1] = make_gdt_desc((uint32_t*)0, 0xfffff, GDT_CODE_ATTR_LOW_DPL0, GDT_ATTR_HIGH);
+    gdt[2] = make_gdt_desc((uint32_t*)0, 0xfffff, GDT_DATA_ATTR_LOW_DPL0, GDT_ATTR_HIGH);
+    gdt[4] = make_gdt_desc((uint32_t*)&tss, tss_size - 1, TSS_ATTR_LOW, TSS_ATTR_HIGH);
+    gdt[5] = make_gdt_desc((uint32_t*)0, 0xfffff, GDT_CODE_ATTR_LOW_DPL3, GDT_ATTR_HIGH);
+    gdt[6] = make_gdt_desc((uint32_t*)0, 0xfffff, GDT_DATA_ATTR_LOW_DPL3, GDT_ATTR_HIGH);
 
-    // Data&Text Seg DPL:3 in GDT
-    *((struct gdt_desc *)0xc0000928) = make_gdt_desc(
-                                           (uint32_t *)0, 0xfffff, GDT_CODE_ATTR_LOW_DPL3, GDT_ATTR_HIGH);
-    *((struct gdt_desc *)0xc0000930) = make_gdt_desc(
-                                           (uint32_t *)0, 0xfffff, GDT_DATA_ATTR_LOW_DPL3, GDT_ATTR_HIGH);
+    struct gdt_ptr ptr = { sizeof(gdt) - 1, (uint32_t)(uintptr_t)gdt };
+    asm volatile("lgdt %0" : : "m"(ptr));
 
-    //GDT 16bit limit; 32bit base addr
-    uint64_t gdt_operand =
-        ((8 * 7 - 1) | ((uint64_t)(uint32_t)0xc0000900 << 16)); // 7 descriptor size
-    asm volatile("lgdt %0" : : "m"(gdt_operand));
+    // reload every segment register from the new table
+    asm volatile("ljmp %0, $1f\n1:" : : "i"(SELECTOR_K_CODE));
+    asm volatile("mov %w0, %%ds\n"
+                 "mov %w0, %%es\n"
+                 "mov %w0, %%fs\n"
+                 "mov %w0, %%gs\n"
+                 "mov %w0, %%ss" : : "r"(SELECTOR_K_DATA));
     asm volatile("ltr %w0" : : "r"(SELECTOR_TSS));
 }

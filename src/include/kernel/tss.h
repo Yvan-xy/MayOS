@@ -2,6 +2,8 @@
 #define MAY_TSS_H
 #include <kernel/thread.h>
 
+/* GDT and TSS (kernel/tss.c). */
+
 void update_tss_esp(struct task_struct* pthread);
-void tss_init(void);
+void gdt_init(void);
 #endif

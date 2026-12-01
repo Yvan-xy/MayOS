@@ -29,8 +29,9 @@ __start:
 
 
 stublet:
-    extern main
-    call main
+    extern kernel_main
+    push ebx            ; the loader's struct boot_info (physical address)
+    call kernel_main
     jmp $
 
 ; Loads the IDT defined in '_idtp' into the processor.

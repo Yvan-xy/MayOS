@@ -46,7 +46,7 @@ typedef struct _ide_channel {
 } ide_channel, IDE_CHANNEL, *PIDE_CHANNEL;
 
 
-void ide_init( void );
+void ide_init( uint32_t disk_count );
 void intr_hd_handler( uint8_t irq_no );
 extern uint8_t channel_cnt;
 extern ide_channel channels[];

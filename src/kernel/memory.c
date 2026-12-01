@@ -130,9 +130,7 @@ static void mem_pool_init(uint32_t all_memory) {
     bitmap_init(&kernel_vaddr.vaddr_bitmap);
 }
 
-void mem_init() {
-    uint32_t total_memorys = (*(uint32_t*) (0xb00));
-
+void mem_init(uint32_t total_memorys) {
     mem_pool_init(total_memorys);
     block_desc_init(k_block_descs);
 }

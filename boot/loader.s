@@ -27,14 +27,22 @@ VEDIO_DESC:
     SELECTOR_DATA   equ     (0x0002 << 3) + TI_GDT + RPL0
     SELECTOR_VIDEO  equ     (0x0003 << 3) + TI_GDT + RPL0
 
-    total_mem_bytes dd 0    ; save the size of memory 
+    ; struct boot_info (src/include/kernel/boot_info.h): the kernel gets its
+    ; address in ebx and reads the machine's description from it.
+    boot_info:
+                    dd BOOT_INFO_MAGIC
+    total_mem_bytes dd 0    ; size of memory
+    disk_count      dd 0    ; hard disks the BIOS found
 
     gdt_ptr     dw GDT_LIMIT
                 dd GDT_BASE
-    
-    ards_buf times 244 db 0 ; memory align
-    ards_nr dw 0            ; ARDS number
 
+    ards_nr dw 0            ; ARDS number
+    ; E820 entries (20 bytes each) fill the space up to loader_start, which
+    ; must stay at offset 0x300: the MBR jumps there.
+    ards_buf:
+    times 0x300 - ($ - $$) db 0
+    ARDS_MAX equ ($ - ards_buf) / 20
 
 loader_start:
     mov sp, LOADER_BASE_ADDR
@@ -59,20 +67,27 @@ loader_start:
     jc .e820_failed_so_try_e801     ; if cf = 1, then there are some mistakes
     add di, cx                      ; update buffer pointer
     inc word [ards_nr]              ; recode numbers of ARDS
+    cmp word [ards_nr], ARDS_MAX    ; buffer full: use the entries we have
+    jae .e820_done
     cmp ebx, 0                      ; if ebx = 0 and cf != 1, then all ARDS have been returned
     jnz .e820_mem_get_loop
+.e820_done:
 
+    ; memory size = the highest end of a usable (type 1) region; reserved
+    ; regions near 4 GB would overflow and aren't RAM
     mov cx, [ards_nr]
     mov ebx, ards_buf
     xor edx, edx
 .find_max_mem_area:
+    cmp dword [ebx+16], 1
+    jne .next_ards
     mov eax, [ebx]
     add eax, [ebx+8]
-    add ebx, 20
     cmp edx, eax
-    jge .next_ards
+    jae .next_ards
     mov edx, eax
 .next_ards:
+    add ebx, 20
     loop .find_max_mem_area
     jmp .mem_get_ok
 
@@ -110,6 +125,10 @@ loader_start:
 
 .mem_get_ok:
     mov [total_mem_bytes], edx
+
+    ; the BIOS data area counts the hard disks
+    movzx eax, byte [0x475]
+    mov [disk_count], eax
 
 
 
@@ -182,6 +201,7 @@ p_mode_start:
     jmp $
 
 enter_kernel:
+    mov ebx, boot_info                        ; physical address of struct boot_info
     jmp KERNEL_ENTRY
 
 ; -------------- create PDT &PTE -------------
