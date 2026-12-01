@@ -8,8 +8,10 @@ A toy kernel which comes with some user routines. (x86 based)
 
 Only Docker is needed. The toolchain (gcc, binutils, nasm, QEMU, Python) lives in
 the image described by `Dockerfile`, built for `linux/amd64` so it also works on
-Apple Silicon. `scripts/dev.sh` builds the image on first use and runs a command
-inside it with the repository mounted.
+Apple Silicon. `scripts/dev.sh` builds the image on first use and runs commands in
+one long-lived container per checkout (`docker exec`), with the repository mounted at
+`/mayos`. The container is recreated automatically when the `Dockerfile` changes;
+`scripts/dev.sh --stop` removes it.
 
 ### How to build and run
 
