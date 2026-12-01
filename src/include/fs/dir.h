@@ -18,11 +18,14 @@ typedef struct _DIR {
 } dir, DIR, *PDIR;
 
 // dir entry structure
+// dir entry structure, as stored on disk (24 bytes)
 typedef struct _dir_entry {
-    char filename[ MAX_FILE_NAME_LEN ];  // name
+    char filename[ MAX_FILE_NAME_LEN ];  // name, NUL-terminated (at most 15 chars)
     uint32_t i_no;                       // inode number
-    enum _FILE_TYPES f_type;             // file type
+    uint32_t f_type;                     // FILE_TYPES
 } dir_entry, DIR_ENTRY, *PDIR_ENTRY;
+
+_Static_assert( sizeof( DIR_ENTRY ) == 24, "directory entries are 24 bytes on disk" );
 
 extern DIR root_dir;  // root dir
 void open_root_dir( PPARTITION part );

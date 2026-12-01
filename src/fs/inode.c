@@ -4,69 +4,28 @@
 #include <lib/debug.h>
 #include <kernel/interrupt.h>
 
-// inode position
-typedef struct _INODE_POSITION {
-    bool two_sec;       // whether the inode occupy two sectors
-    uint32_t sec_lba;   // sector number of inode
-    uint32_t off_size;  // inode BYTE offset in the sector
-} inode_position, INODE_POSITION, *PINODE_POSITION;
+#define INODES_PER_SECTOR ( SECTOR_SIZE / sizeof( disk_inode ) )
 
-// get the sector and offset of inode
-static void inode_locate( PPARTITION part, uint32_t inode_no, PINODE_POSITION inode_pos ) {
-    // inode_table is continuous
-    ASSERT( inode_no < 4096 );
-    uint32_t inode_table_lba = part->sb->inode_table_lba;
-
-    uint32_t inode_size = sizeof( INODE );
-    uint32_t off_size = inode_no * inode_size;  // inode_table_lba BYTE offset of the inode_no node
-    uint32_t off_sec = off_size / 512;          // inode_table_lba SECTOR offset of the inode_no node
-    uint32_t off_size_in_sec = off_size % 512;  // offset in sector
-
-    // judge whether the inode is across two_sec
-    uint32_t left_in_sec = 512 - off_size_in_sec;
-    if ( left_in_sec < inode_size ) {  // if no enogh left space, the inode across two_sec
-        inode_pos->two_sec = true;
-    } else {
-        inode_pos->two_sec = false;
-    }
-    inode_pos->sec_lba = inode_table_lba + off_sec;
-    inode_pos->off_size = off_size_in_sec;
+// sector of the inode table holding inode_no, and its slot in that sector
+static uint32_t inode_sector( PPARTITION part, uint32_t inode_no, uint32_t* slot ) {
+    ASSERT( inode_no < MAX_FILES_PER_PART );
+    *slot = inode_no % INODES_PER_SECTOR;
+    return part->sb->inode_table_lba + inode_no / INODES_PER_SECTOR;
 }
 
 // write inode to partition
-// io_buf is the buffer to ide write
+// io_buf is the buffer to ide write (one sector)
 void inode_sync( PPARTITION part, PINODE inode, void* io_buf ) {
-    uint32_t inode_no = inode->i_number;
-    INODE_POSITION inode_pos;
-    inode_locate( part, inode_no, &inode_pos );  // store inode position info to inode_pos
-    ASSERT( inode_pos.sec_lba <= ( part->start_lba + part->sec_cnt ) );
+    uint32_t slot;
+    uint32_t lba = inode_sector( part, inode->i_number, &slot );
+    disk_inode* table = ( disk_inode* )io_buf;
 
-    // we don't need to use inode_tag or i_open_cnts
-    // they are only used in memory to record inode_list and open counts
-    INODE pure_inode;
-    memcpy( &pure_inode, inode, sizeof( INODE ) );
-
-    // reset
-    pure_inode.i_open_cnts = 0;
-    pure_inode.write_deny = false;  // ensure writeable in the next time
-    pure_inode.inode_tag.prev = pure_inode.inode_tag.next = NULL;
-
-    char* inode_buf = ( char* )io_buf;
-    if ( inode_pos.two_sec ) {
-        // cope with two sectors
-        ide_read( part->my_disk, inode_pos.sec_lba, inode_buf, 2 );
-
-        // write to buffer
-        memcpy( ( inode_buf + inode_pos.off_size ), &pure_inode, sizeof( INODE ) );
-
-        // write to disk
-        ide_write( part->my_disk, inode_pos.sec_lba, inode_buf, 2 );
-    } else {
-        // cope with one sector
-        ide_read( part->my_disk, inode_pos.sec_lba, inode_buf, 1 );
-        memcpy( ( inode_buf + inode_pos.off_size ), &pure_inode, sizeof( INODE ) );
-        ide_write( part->my_disk, inode_pos.sec_lba, inode_buf, 1 );
-    }
+    ide_read( part->my_disk, lba, table, 1 );
+    memset( &table[ slot ], 0, sizeof( disk_inode ) );
+    table[ slot ].i_number = inode->i_number;
+    table[ slot ].i_size = inode->i_size;
+    memcpy( table[ slot ].i_sectors, inode->i_sectors, sizeof( inode->i_sectors ) );
+    ide_write( part->my_disk, lba, table, 1 );
 }
 
 // return the inode according to the inode number
@@ -85,25 +44,24 @@ PINODE inode_open( PPARTITION part, uint32_t inode_no ) {
     }
 
     // since cannot find inode in open_inodes list, we load it from disk and add to open_inodes list
-    INODE_POSITION inode_pos;
-
-    // get inode position
-    inode_locate( part, inode_no, &inode_pos );
-
     // in-memory inodes are shared by every process: kernel memory
     inode_found = ( PINODE )kmalloc( sizeof( INODE ) );
-    char* inode_buf = ( char* )kmalloc( 1024 );
-    if ( inode_found == NULL || inode_buf == NULL ) {
+    disk_inode* table = ( disk_inode* )kmalloc( SECTOR_SIZE );
+    if ( inode_found == NULL || table == NULL ) {
         PANIC( "inode_open: out of kernel memory" );
     }
-    ide_read( part->my_disk, inode_pos.sec_lba, inode_buf, inode_pos.two_sec ? 2 : 1 );
-    memcpy( inode_found, inode_buf + inode_pos.off_size, sizeof( INODE ) );
+    uint32_t slot;
+    ide_read( part->my_disk, inode_sector( part, inode_no, &slot ), table, 1 );
+
+    memset( inode_found, 0, sizeof( INODE ) );
+    inode_found->i_number = table[ slot ].i_number;
+    inode_found->i_size = table[ slot ].i_size;
+    memcpy( inode_found->i_sectors, table[ slot ].i_sectors, sizeof( inode_found->i_sectors ) );
+    kfree( table );
 
     // according to the Locality_of_reference, we add this inode to the front of the open_cnts lists
     list_push( &part->open_inodes, &inode_found->inode_tag );
     inode_found->i_open_cnts = 1;
-
-    kfree( inode_buf );
     return inode_found;
 }
 
@@ -120,25 +78,13 @@ void inode_close( PINODE inode ) {
 
 // clear the inode of the partition
 // TODO : only for debug
-void inode_delete( PPARTITION part, uint32_t inode_no, void* io_buf ) {
-    ASSERT( inode_no < 4096 );
-    INODE_POSITION inode_pos;
-    inode_locate( part, inode_no, &inode_pos );
-    ASSERT( inode_pos.sec_lba <= ( part->start_lba + part->sec_cnt ) );
-
-    char* inode_buf = ( char* )io_buf;
-    if ( inode_pos.two_sec ) {  // across sectors
-        // read to inode_buf
-        ide_read( part->my_disk, inode_pos.sec_lba, inode_buf, 2 );
-        // zero set inode_buf
-        memset( ( inode_buf + inode_pos.off_size ), 0, sizeof( INODE ) );
-        // use inode_buf to reset inode sector
-        ide_write( part->my_disk, inode_pos.sec_lba, inode_buf, 2 );
-    } else {  // one sector
-        ide_read( part->my_disk, inode_pos.sec_lba, inode_buf, 1 );
-        memset( ( inode_buf + inode_pos.off_size ), 0, sizeof( INODE ) );
-        ide_write( part->my_disk, inode_pos.sec_lba, inode_buf, 1 );
-    }
+static void inode_delete( PPARTITION part, uint32_t inode_no, void* io_buf ) {
+    uint32_t slot;
+    uint32_t lba = inode_sector( part, inode_no, &slot );
+    disk_inode* table = ( disk_inode* )io_buf;
+    ide_read( part->my_disk, lba, table, 1 );
+    memset( &table[ slot ], 0, sizeof( disk_inode ) );
+    ide_write( part->my_disk, lba, table, 1 );
 }
 
 /* 回收inode的数据块和inode本身 */
@@ -191,7 +137,7 @@ void inode_release( PPARTITION part, uint32_t inode_no ) {
     // iode_delete is only for debug.
     // it's no need to clear inode in the disk.
     // The inode is allocated in bitmap, it can be replaced when it was realloced again.
-    void* io_buf = kmalloc( 1024 );
+    void* io_buf = kmalloc( SECTOR_SIZE );
     inode_delete( part, inode_no, io_buf );
     kfree( io_buf );
     /***********************************************/

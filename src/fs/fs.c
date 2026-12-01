@@ -71,7 +71,7 @@ static void partition_format( PPARTITION part ) {
     uint32_t super_block_sects = 1;
     // bitmap support maximum 4096 files
     uint32_t inode_bitmap_sects = DIV_ROUND_UP( MAX_FILES_PER_PART, BITS_PER_SECTOR );
-    uint32_t inode_table_sects = DIV_ROUND_UP( ( ( sizeof( INODE ) * MAX_FILES_PER_PART ) ), SECTOR_SIZE );
+    uint32_t inode_table_sects = DIV_ROUND_UP( ( ( sizeof( disk_inode ) * MAX_FILES_PER_PART ) ), SECTOR_SIZE );
     uint32_t used_sects = boot_sector_sects + super_block_sects + inode_bitmap_sects + inode_table_sects;
     uint32_t free_sects = part->sec_cnt - used_sects;
 
@@ -162,7 +162,7 @@ static void partition_format( PPARTITION part ) {
     /* write inode_table 0th table (root dir)*/
     // set buf as 0 and ensure inode is empty
     memset( buf, 0, buf_size );
-    PINODE i = ( PINODE )buf;
+    disk_inode* i = ( disk_inode* )buf;
     i->i_size = sb.dir_entry_size * 2;      // . and .. dir
     i->i_number = 0;                        // root dir is the 0th inode
     i->i_sectors[ 0 ] = sb.data_start_lba;  // 0th data block

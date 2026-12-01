@@ -8,7 +8,7 @@
 #define SECTOR_SIZE         512          // sector size
 #define BLOCK_SIZE          SECTOR_SIZE  // block size
 #define MAX_PATH_LEN        512          // max path length
-#define FS_MAGIC            0x19590318
+#define FS_MAGIC            0x19590319   // ...18 was the old 76-byte inode layout
 
 // file type
 typedef enum _FILE_TYPES {

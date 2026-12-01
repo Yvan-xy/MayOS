@@ -25,13 +25,13 @@ import struct
 import sys
 
 SECTOR = 512
-FS_MAGIC = 0x19590318
+FS_MAGIC = 0x19590319     # 0x19590318: the old 76-byte inode layout
 MAX_FILES = 4096           # inodes per partition (MAX_FILES_PER_PART)
 BITS_PER_SECTOR = SECTOR * 8
 PART_START = 2048          # first sector of the partition mkfs creates
-INODE_SIZE = 76
-# i_number, i_size, i_open_cnts, write_deny, i_sectors[13], inode_tag (2 pointers)
-INODE_FMT = "<4I13I2I"
+INODE_SIZE = 64
+# i_number, i_size, i_sectors[13], reserved (struct disk_inode in src/include/fs/inode.h)
+INODE_FMT = "<2I13II"
 DIRENT_SIZE = 24
 DIRENT_FMT = "<16sII"
 FT_UNKNOWN, FT_REGULAR, FT_DIRECTORY = 0, 1, 2
@@ -104,7 +104,7 @@ def mkfs(path, total_sectors):
         f.seek(ib_lba * SECTOR)
         f.write(ib)
 
-        root = struct.pack(INODE_FMT, 0, 2 * DIRENT_SIZE, 0, 0, data_lba, *([0] * 12), 0, 0)
+        root = struct.pack(INODE_FMT, 0, 2 * DIRENT_SIZE, data_lba, *([0] * 12), 0)
         f.seek(it_lba * SECTOR)
         f.write(root)
 
@@ -197,13 +197,13 @@ class Fs:
     def read_inode(self, ino):
         lba, off, n = self._inode_pos(ino)
         f = struct.unpack(INODE_FMT, self.read(lba, n)[off:off + INODE_SIZE])
-        return Inode(f[0], f[1], f[4:17])
+        return Inode(f[0], f[1], f[2:15])
 
     def write_inode(self, inode):
         lba, off, n = self._inode_pos(inode.no)
         data = bytearray(self.read(lba, n))
         data[off:off + INODE_SIZE] = struct.pack(
-            INODE_FMT, inode.no, inode.size, 0, 0, *inode.sectors, 0, 0)
+            INODE_FMT, inode.no, inode.size, *inode.sectors, 0)
         self.write(lba, bytes(data))
 
     def clear_inode(self, ino):
