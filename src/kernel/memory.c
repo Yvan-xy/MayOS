@@ -449,6 +449,8 @@ void* kmalloc(uint32_t size) {
 }
 
 /* Clear the bitmap of the memory pool */
+/* Takes the pool's lock (re-entrant): callers such as exec, exit and
+ * thread_exit free pages without holding it. */
 void pfree(uint32_t pg_phy_addr) {
     struct pool* mem_pool;
     uint32_t bit_idx = 0;
@@ -459,7 +461,9 @@ void pfree(uint32_t pg_phy_addr) {
         mem_pool = &kernel_pool;
         bit_idx = (pg_phy_addr - kernel_pool.phy_addr_start) / PG_SIZE;
     }
+    lock_acquire(&mem_pool->lock);
     bitmap_set(&mem_pool->pool_bitmap, bit_idx, 0);
+    lock_release(&mem_pool->lock);
 }
 
 /* Remove the page table entry */
@@ -543,16 +547,7 @@ void mfree_page(enum pool_flags pf, void* _vaddr, uint32_t pg_cnt) {
 }
 
 void free_a_phy_page(uint32_t pg_phy_addr) {
-    struct pool* mem_pool;
-    uint32_t bit_idx = 0;
-    if (pg_phy_addr >= user_pool.phy_addr_start) {
-        mem_pool = &user_pool;
-        bit_idx = (pg_phy_addr - user_pool.phy_addr_start) / PG_SIZE;
-    } else {
-        mem_pool = &kernel_pool;
-        bit_idx = (pg_phy_addr - kernel_pool.phy_addr_start) / PG_SIZE;
-    }
-    bitmap_set(&mem_pool->pool_bitmap, bit_idx, 0);
+    pfree(pg_phy_addr);
 }
 
 void* get_a_page_without_opvaddrbitmap(enum pool_flags pf, uint32_t vaddr) {
