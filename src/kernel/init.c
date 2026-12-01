@@ -10,15 +10,13 @@
 #include <kernel/tss.h>
 #include <kernel/fork.h>
 #include <kernel/exit.h>
-#include <kernel/shell.h>
 #include <kernel/thread.h>
-#include <lib/user/syscall.h>
+#include <mayos/syscall.h>
 #include <kernel/interrupt.h>
 
 typedef void* syscall;
-#define syscall_nr  32
 
-syscall syscall_table[syscall_nr];
+syscall syscall_table[SYSCALL_COUNT];
 extern void _syscall();
 
 uint32_t sys_getpid(void) {
@@ -87,36 +85,4 @@ void sys_init() {
     syscall_table[SYS_EXECV]      = sys_execv;
     syscall_table[SYS_EXIT]       = sys_exit;
     syscall_table[SYS_WAIT]       = sys_wait;
-}
-
-/* The first user process (pid 1). It runs the shell in a child, reaps
- * orphaned processes that get re-parented to it, and starts a new shell if
- * the shell dies (e.g. killed by a CPU exception). Runs in ring 3, so it only
- * uses the user library: no PANIC/ASSERT, which execute privileged code. */
-void init(void) {
-    while (1) {
-        int32_t shell_pid = fork();
-        if (shell_pid == 0) {
-            my_shell();
-            exit(0);
-        }
-        if (shell_pid < 0) {
-            printf("init: fork failed, retrying\n");
-            continue;
-        }
-
-        while (1) {
-            int32_t status;
-            int32_t child_pid = wait(&status);
-            if (child_pid == shell_pid) {
-                printf("init: shell (pid %d) exited with status %d, starting a new one\n",
-                       child_pid, status);
-                break;
-            }
-            if (child_pid == -1) {      // no children: can't happen while the shell lives
-                break;
-            }
-            /* otherwise an orphan was reaped */
-        }
-    }
 }

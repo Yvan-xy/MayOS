@@ -5,8 +5,81 @@
 /* These define our textpointer, our background and foreground
  *  colors (attributes), and x and y cursor coordinates */
 unsigned short *textmemptr;
-int attrib = 0x0F;
+#define DEFAULT_ATTRIB 0x0F     // white on black
+int attrib = DEFAULT_ATTRIB;
 int csr_x = 0, csr_y = 0;
+
+/* ANSI escape sequences, so user programs can set colours with printf:
+ * ESC [ n;n... m (SGR) sets the attribute; any other ESC [ ... sequence is
+ * swallowed. Supported: 0 reset, 1 bright, 30-37/90-97 foreground,
+ * 39 default foreground, 40-47 background, 49 default background. */
+#define ESC_MAX_PARAMS 4
+static enum { ESC_NONE, ESC_START, ESC_PARAMS } esc_state = ESC_NONE;
+static int esc_params[ESC_MAX_PARAMS];
+static int esc_nparams;
+
+// ANSI colour numbers are ordered differently from VGA's
+static const uint8_t ansi_to_vga[8] = {
+    BLACK, RED, GREEN, BROWN, BLUE, MAGENTA, CYAN, LIGHT_GREY
+};
+
+static void apply_sgr(void) {
+    int i;
+    for (i = 0; i < esc_nparams; i++) {
+        int p = esc_params[i];
+        if (p == 0) {
+            attrib = DEFAULT_ATTRIB;
+        } else if (p == 1) {
+            attrib |= 0x08;
+        } else if (p >= 30 && p <= 37) {
+            attrib = (attrib & 0xF0) | ansi_to_vga[p - 30];
+        } else if (p >= 90 && p <= 97) {
+            attrib = (attrib & 0xF0) | (ansi_to_vga[p - 90] + 8);
+        } else if (p == 39) {
+            attrib = (attrib & 0xF0) | (DEFAULT_ATTRIB & 0x0F);
+        } else if (p >= 40 && p <= 47) {
+            attrib = (ansi_to_vga[p - 40] << 4) | (attrib & 0x0F);
+        } else if (p == 49) {
+            attrib = (DEFAULT_ATTRIB & 0xF0) | (attrib & 0x0F);
+        }
+    }
+}
+
+/* Feed c to the escape-sequence parser; true if it was part of one. */
+static bool handle_escape(unsigned char c) {
+    switch (esc_state) {
+    case ESC_NONE:
+        if (c == 0x1b) {
+            esc_state = ESC_START;
+            return true;
+        }
+        return false;
+    case ESC_START:
+        if (c == '[') {
+            esc_state = ESC_PARAMS;
+            esc_nparams = 1;
+            esc_params[0] = 0;
+            return true;
+        }
+        esc_state = ESC_NONE;   // not a CSI sequence: drop the ESC, print c
+        return false;
+    case ESC_PARAMS:
+        if (c >= '0' && c <= '9') {
+            esc_params[esc_nparams - 1] = esc_params[esc_nparams - 1] * 10 + (c - '0');
+        } else if (c == ';') {
+            if (esc_nparams < ESC_MAX_PARAMS) {
+                esc_params[esc_nparams++] = 0;
+            }
+        } else if (c >= 0x40 && c <= 0x7e) {    // final byte
+            if (c == 'm') {
+                apply_sgr();
+            }
+            esc_state = ESC_NONE;
+        }
+        return true;
+    }
+    return false;
+}
 
 /* Scrolls the screen */
 void scroll(void) {
@@ -81,6 +154,10 @@ void putch(unsigned char c) {
     unsigned att = attrib << 8;
 
     serial_putc(c);
+    if (handle_escape(c)) {
+        return;
+    }
+    att = attrib << 8;      // an escape sequence may have changed it
 
     /* Handle a backspace, by moving the cursor back one space */
     if (c == 0x08) {

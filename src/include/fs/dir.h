@@ -4,9 +4,6 @@
 #include <fs/fs.h>
 #include <fs/inode.h>
 
-// file name maximum length
-#define MAX_FILE_NAME_LEN 16
-
 // directory structure (used only in memory)
 typedef struct _DIR {
     PINODE inode;
@@ -15,17 +12,9 @@ typedef struct _DIR {
     // only for handles returned by opendir: see sys_opendir
     list_elem handle_tag;
     int32_t owner_pid;
-} dir, DIR, *PDIR;
+} dir, DIR;
 
-// dir entry structure
-// dir entry structure, as stored on disk (24 bytes)
-typedef struct _dir_entry {
-    char filename[ MAX_FILE_NAME_LEN ];  // name, NUL-terminated (at most 15 chars)
-    uint32_t i_no;                       // inode number
-    uint32_t f_type;                     // FILE_TYPES
-} dir_entry, DIR_ENTRY, *PDIR_ENTRY;
-
-_Static_assert( sizeof( DIR_ENTRY ) == 24, "directory entries are 24 bytes on disk" );
+// DIR_ENTRY (the on-disk directory entry) is in <mayos/fs.h>
 
 extern DIR root_dir;  // root dir
 void open_root_dir( PPARTITION part );

@@ -1,9 +1,10 @@
+/* printf-style formatting, built into both the kernel and the user library:
+ * %d %x %c %s %p (no widths). printf itself is in the user library, printk
+ * in the kernel. */
 #include <stdio.h>
-#include <system.h>
-#include <fs/file.h>
-#include <lib/user/syscall.h>
+#include <string.h>
 
-char* itoa(int value, char *str, int radix) {
+static char* itoa(int value, char *str, int radix) {
     char reverse[36];
     char *p = reverse;
     int sign = (value >= 0) ? 1 : 0;
@@ -29,7 +30,7 @@ char* itoa(int value, char *str, int radix) {
     return str;
 }
 
-char* uitoa(uint32_t value, char *str, int radix) {
+static char* uitoa(uint32_t value, char *str, int radix) {
     char reverse[36];
     char *p = reverse;
 
@@ -48,7 +49,7 @@ char* uitoa(uint32_t value, char *str, int radix) {
 }
 
 /* "0x" followed by 8 hex digits */
-char* uitoa_p(uint32_t num, char *str) {
+static char* uitoa_p(uint32_t num, char *str) {
     int i;
     *str++ = '0';
     *str++ = 'x';
@@ -94,17 +95,6 @@ void vsprintf(char *buf, const char *fmt, va_list args) {
         }
     }
     *p = '\0';
-}
-
-uint32_t printf(const char *fmt, ...) {
-    char buf[1024];
-    va_list args;
-
-    memset(buf, 0, sizeof(buf));
-    va_start(args, fmt);
-    vsprintf(buf, fmt, args);
-    va_end(args);
-    return write(FD_STDOUT, buf, strlen(buf));
 }
 
 uint32_t sprintf(char* buf, const char* fmt, ...) {

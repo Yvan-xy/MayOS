@@ -2,7 +2,6 @@
 #include <system.h>
 #include <lib/printk.h>
 #include <dev/console.h>
-#include <lib/user/syscall.h>
 
 
 

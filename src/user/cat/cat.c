@@ -1,6 +1,7 @@
 #include <stdio.h>
-#include <lib/user/syscall.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 int main(int argc, char* argv[]) {
     if (argc > 2 || argc == 1) {

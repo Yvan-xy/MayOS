@@ -6,7 +6,6 @@
 #include <kernel/exit.h>
 #include <kernel/memory.h>
 #include <kernel/process.h>
-#include <lib/user/syscall.h>
 
 #define PG_SIZE         4096
 #define USER_STACK_TOP  0xc0000000
@@ -261,19 +260,4 @@ int32_t sys_execv(const char* path, const char* argv[]) {
 
     __asm__ __volatile__ ("movl %0, %%esp; jmp intr_exit" : : "g" (intr_0_stack) : "memory");
     return 0;
-}
-
-bool is_elf(char *pathname) {
-    Elf32_Ehdr elf_header;
-    memset(&elf_header, 0, sizeof(Elf32_Ehdr));
-
-    int32_t fd = open(pathname, O_RDONLY);
-    if (fd == -1) {
-        return false;
-    }
-
-    /* Read ELF Header */
-    int32_t size = read(fd, &elf_header, sizeof(Elf32_Ehdr));
-    close(fd);
-    return size == sizeof(Elf32_Ehdr) && elf_header_ok(&elf_header);
 }

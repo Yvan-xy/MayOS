@@ -12,3 +12,6 @@ snapshot.txt
 bin
 *.o
 *.elf
+
+# python
+__pycache__/

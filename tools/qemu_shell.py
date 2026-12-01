@@ -35,6 +35,9 @@ import time
 BOOT_DONE = "Loader kernel success!"   # printed at the end of init_all()
 PROMPT_END = " >> "
 PROMPT_RE = re.compile(r"dyf@localhost:\S*$")
+# ANSI escape sequences (the shell prints colours); stripped from the output
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[@-~]")
+ANSI_PARTIAL_RE = re.compile(r"\x1b(\[[0-9;]*)?$")
 FAILURE_MARKERS = [
     "!!!!! error !!!!!",
     "Exception. System Halted",
@@ -81,6 +84,7 @@ class Session:
             stderr=subprocess.STDOUT)
         self.buf = ""
         self.pos = 0
+        self.pending = ""   # an escape sequence cut off at the end of a read
         self.log = open(log_path, "w") if log_path else None
         self.mon = self._connect_monitor(mon_path)
 
@@ -112,7 +116,12 @@ class Session:
         data = os.read(self.proc.stdout.fileno(), 65536)
         if not data:
             raise Failure("QEMU exited (triple fault or shutdown?)")
-        text = data.decode("latin-1").replace("\r", "")
+        text = self.pending + data.decode("latin-1").replace("\r", "")
+        partial = ANSI_PARTIAL_RE.search(text)
+        self.pending = partial.group(0) if partial else ""
+        if partial:
+            text = text[:partial.start()]
+        text = ANSI_RE.sub("", text)
         self.buf += text
         if self.log:
             self.log.write(text)

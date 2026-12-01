@@ -11,13 +11,6 @@ typedef struct _FILE {
     uint32_t fd_refs;  // process fds pointing here: fork shares open files
 } FILE, *PFILE;
 
-// standard file descriptor
-typedef enum _STD_FD {
-    FD_STDIN,   // 0 stdin
-    FD_STDOUT,  // 1 stdout
-    FD_STDERR,  // 2 stderr
-} STD_FD;
-
 // bitmap type
 typedef enum _BITMAP_TYPE {
     INODE_BITMAP,  // inode bitmap

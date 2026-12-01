@@ -1,6 +1,6 @@
 #include <kernel/idt.h>
 #include <lib/printk.h>
-#include <lib/user/syscall.h>
+#include <mayos/syscall.h>
 #include <kernel/init.h>
 #include <kernel/interrupt.h>
 

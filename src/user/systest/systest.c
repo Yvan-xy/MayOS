@@ -9,9 +9,12 @@
  * Prints "FAIL ..." for each failed check and finishes with
  * "systest done: N passed, M failed". The exit status is the failure count.
  */
+#include <stddef.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
-#include <lib/user/syscall.h>
+#include <unistd.h>
+#include <dirent.h>
 
 static int passed, failed;
 

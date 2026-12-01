@@ -8,10 +8,8 @@
 #include <kernel/init.h>
 #include <dev/console.h>
 #include <dev/keyboard.h>
-#include <kernel/shell.h>
 #include <kernel/memory.h>
 #include <kernel/thread.h>
-#include <lib/user/syscall.h>
 #include <kernel/process.h>
 #include <kernel/interrupt.h>
 

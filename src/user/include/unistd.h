@@ -1,0 +1,35 @@
+#ifndef MAYOS_USER_UNISTD_H
+#define MAYOS_USER_UNISTD_H
+
+/* System call wrappers (src/user/lib/syscall.c). */
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <mayos/fs.h>
+
+// processes
+uint32_t getpid(void);
+int32_t fork(void);                     // child's pid to the parent, 0 to the child, -1 on error
+int32_t wait(int32_t* status);          // reap any child, -1 if there are none
+int32_t execv(const char* path, const char* argv[]);   // returns only on error
+void ps(void);
+
+// files
+int32_t open(const char* pathname, uint8_t flags);
+int32_t close(int32_t fd);
+int32_t read(int32_t fd, void* buf, uint32_t count);   // -1 at end of file or on error
+int32_t write(int32_t fd, const void* buf, uint32_t count);
+int32_t lseek(int32_t fd, int32_t offset, uint8_t whence);
+int32_t unlink(const char* pathname);
+int32_t stat(const char* path, PSTAT buf);
+
+// directories
+int32_t mkdir(const char* pathname);
+int32_t rmdir(const char* pathname);
+int32_t chdir(const char* path);
+char* getcwd(char* buf, uint32_t size);
+
+// console
+void clear(void);
+
+#endif

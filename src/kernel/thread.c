@@ -263,9 +263,9 @@ void schedule() {
     switch_to(cur, next);
 }
 
-/* The first user process. Created first so that it gets pid 1, but only made
- * runnable by thread_start_init(), once the kernel is fully initialised:
- * the shell must not run before the filesystem is mounted. */
+/* The first user process, running /bin/init. Created first so that it gets
+ * pid 1, but only made runnable by thread_start_init(), once the kernel is
+ * fully initialised: it is loaded from the filesystem. */
 static struct task_struct* init_process;
 
 void thread_init(void) {
@@ -273,7 +273,7 @@ void thread_init(void) {
     list_init(&thread_ready_list);
     pid_pool_init();
 
-    init_process = process_create(init, "init");
+    init_process = process_create("/bin/init", "init");
     ASSERT(init_process != NULL && init_process->pid == 1);
 
     make_main_thread();

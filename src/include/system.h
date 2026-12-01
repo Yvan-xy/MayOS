@@ -4,6 +4,7 @@
 #include <lib/scrn.h>
 #include <string.h>
 #include <stddef.h>
+#include <stdbool.h>
 
 /* ----------- GDT ----------- */
 #define DESC_G_4K       1
@@ -71,9 +72,6 @@ struct gdt_desc {
 
 #define DIV_ROUND_UP(X, STEP) (((X) + (STEP) - 1) / (STEP))
 
-typedef _Bool bool;
-#define true 1
-#define false 0
 
 
 #define __CONCAT(x, y) x ## y

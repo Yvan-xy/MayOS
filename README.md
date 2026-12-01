@@ -86,12 +86,19 @@ typedef enum _SYSCALL_NR {
 
 ### How to write user program for MayOS
 
-The MayOS sdk's head file is in the `include/lib/user` and `stdio.h string.h`. Put a program in
-`src/user/<name>.c` or `src/user/<name>/<name>.c`; `make user` links it with `build/libMay.a`
-and writes the ELF file to `build/user/<name>`.
-
-For example, `src/user/cat/cat.c` becomes `build/user/cat`, installed as `/bin/cat`.
+Each directory `src/user/<name>/` is a program: `make user` compiles its `.c` files, links
+them with the user library `build/libMay.a` and writes the ELF file to `build/user/<name>`,
+which every build installs as `/bin/<name>`. For example, `src/user/cat/` becomes `/bin/cat`.
 The shell has no `PATH` lookup, so run it as `/bin/cat`.
+
+The first process is `/bin/init` (`src/user/init`), which runs the shell `/bin/sh`
+(`src/user/sh`) and restarts it if it exits.
+
+Programs see the headers in `src/user/include` (`stdio.h`, `stdlib.h`, `string.h`,
+`unistd.h`, `dirent.h`, `assert.h`) and `src/include/common`, which the kernel shares:
+freestanding C headers and the syscall ABI (`<mayos/syscall.h>`, `<mayos/fs.h>`). They
+never include kernel headers. The console understands ANSI colour codes
+(`printf("\033[32mgreen\033[0m")`).
 
 
 ### License

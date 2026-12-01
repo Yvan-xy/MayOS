@@ -39,36 +39,43 @@ ROOTFS_FILES := $(shell find $(ROOTFS) -type f)
 # ------------------------------------------------------------------ flags --
 
 BASE_CFLAGS   := -m32 -nostdinc -fno-builtin -fno-stack-protector -fno-pie \
-                 -fno-asynchronous-unwind-tables -g -I$(SRC)/include -MMD -MP
+                 -fno-asynchronous-unwind-tables -g -MMD -MP
+# Kernel and user code see different headers; src/include/common holds the
+# ones they share (freestanding C headers and the syscall ABI, <mayos/*.h>).
 # Warnings are errors: the toolchain is pinned by the Docker image.
-KERNEL_CFLAGS := $(BASE_CFLAGS) -Wall -Werror -O -fomit-frame-pointer -finline-functions
-USER_CFLAGS   := $(BASE_CFLAGS) -Wall -Werror -O -fomit-frame-pointer
+KERNEL_CFLAGS := $(BASE_CFLAGS) -I$(SRC)/include -I$(SRC)/include/common \
+                 -Wall -Werror -O -fomit-frame-pointer -finline-functions
+USER_CFLAGS   := $(BASE_CFLAGS) -I$(SRC)/user/include -I$(SRC)/include/common \
+                 -Wall -Werror -O -fomit-frame-pointer
 # kernel.bin is a flat image: the ELF's segment permissions don't matter.
 KERNEL_LDFLAGS := -m elf_i386 -T $(SRC)/kernel.ld --no-warn-rwx-segments
 
 # ---------------------------------------------------------------- sources --
 
-# User-library files that are also linked into the kernel: init and the shell
-# are kernel functions that run in ring 3 and call printf/fork/wait.
+# src/common is compiled into both the kernel and the user library.
+COMMON_SRCS := $(wildcard $(SRC)/common/*.c)
+
 KERNEL_SRCS := $(SRC)/main.c \
                $(wildcard $(SRC)/kernel/*.c) \
                $(wildcard $(SRC)/lib/*.c) \
                $(wildcard $(SRC)/device/*.c) \
                $(wildcard $(SRC)/fs/*.c) \
-               $(addprefix $(SRC)/lib/user/,stdio.c syscall.c assert.c)
+               $(COMMON_SRCS)
 
 # start.o must come first: it holds __start at the kernel entry address.
 KERNEL_OBJS := $(BUILD)/obj/kernel/start.o \
                $(patsubst $(SRC)/%.c,$(BUILD)/obj/kernel/%.o,$(KERNEL_SRCS))
 
-ULIB_SRCS := $(addprefix $(SRC)/lib/user/,stdio.c string.c syscall.c assert.c)
+ULIB_SRCS := $(wildcard $(SRC)/user/lib/*.c) $(COMMON_SRCS)
 ULIB_OBJS := $(patsubst $(SRC)/%.c,$(BUILD)/obj/user/%.o,$(ULIB_SRCS))
 CRT0      := $(BUILD)/obj/user/crt0.o
 ULIB      := $(BUILD)/libMay.a
 
-# Every src/user/<prog>.c or src/user/<dir>/<prog>.c becomes build/user/<prog>.
-USER_PROG_SRCS := $(wildcard $(SRC)/user/*.c) $(wildcard $(SRC)/user/*/*.c)
-USER_PROGS     := $(foreach s,$(USER_PROG_SRCS),$(BUILD)/user/$(basename $(notdir $(s))))
+# Every directory src/user/<prog>/ (except lib and include) is a program:
+# its .c files link into build/user/<prog>, installed as /bin/<prog>.
+USER_PROG_NAMES := $(filter-out lib include,$(patsubst $(SRC)/user/%/,%,$(wildcard $(SRC)/user/*/)))
+USER_PROGS      := $(addprefix $(BUILD)/user/,$(USER_PROG_NAMES))
+USER_PROG_SRCS  := $(foreach p,$(USER_PROG_NAMES),$(wildcard $(SRC)/user/$(p)/*.c))
 
 # Stripped copies, laid out as they appear in the filesystem.
 STAGING      := $(BUILD)/staging
@@ -175,7 +182,7 @@ $(BUILD)/obj/user/%.o: $(SRC)/%.c
 	@mkdir -p $(@D)
 	$(CC) $(USER_CFLAGS) -c -o $@ $<
 
-$(CRT0): $(SRC)/user/start.s
+$(CRT0): $(SRC)/user/lib/crt0.s
 	@mkdir -p $(@D)
 	$(NASM) -f elf -o $@ $<
 
@@ -183,12 +190,13 @@ $(ULIB): $(CRT0) $(ULIB_OBJS)
 	rm -f $@
 	$(AR) rcs $@ $^
 
+# $(call USER_PROG_RULE,name): link src/user/name/*.c into build/user/name
 define USER_PROG_RULE
-$(BUILD)/user/$(basename $(notdir $(1))): $(CRT0) $(patsubst $(SRC)/%.c,$(BUILD)/obj/user/%.o,$(1)) $(ULIB)
+$(BUILD)/user/$(1): $(CRT0) $(patsubst $(SRC)/%.c,$(BUILD)/obj/user/%.o,$(wildcard $(SRC)/user/$(1)/*.c)) $(ULIB)
 	@mkdir -p $$(@D)
 	$(LD) -m elf_i386 -e __start -o $$@ $$^
 endef
-$(foreach s,$(USER_PROG_SRCS),$(eval $(call USER_PROG_RULE,$(s))))
+$(foreach p,$(USER_PROG_NAMES),$(eval $(call USER_PROG_RULE,$(p))))
 
 # Running --------------------------------------------------------------------
 
@@ -218,7 +226,7 @@ test: all
 	$(fresh_test_image)
 	$(TEST_RUN) \
 	    -c pwd -e '^/$$' \
-	    -c ps -e 'PID' -e 'init' -e 'shell' \
+	    -c ps -e 'PID' -e 'init' -e '\bsh\b' \
 	    -c 'ls -l' -e 'Type' \
 	    -k ctrl-l -n killed \
 	    -K backspace -K backspace -c pwd -e '^/$$' \

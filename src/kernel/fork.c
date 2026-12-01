@@ -44,13 +44,7 @@ static int32_t copy_pcb_vaddrbitmap_stack0(struct task_struct* child_thread,
            bitmap_pg_cnt * PG_SIZE);
     child_thread->userprog_vaddr.vaddr_bitmap.bits = vaddr_btmp;
 
-    /* The child keeps the parent's name (memcpy above), except init's child:
-     * init only forks to run the shell, which is a kernel function and never
-     * calls execv to get a name of its own. */
-    if (parent_thread->pid == 1) {
-        strcpy(child_thread->name, "shell");
-    }
-
+    /* The child keeps the parent's name (memcpy above) until it calls execv. */
     ASSERT(strlen(child_thread->name) < 16);
 
     return 0;

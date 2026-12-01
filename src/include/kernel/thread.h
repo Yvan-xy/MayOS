@@ -115,7 +115,6 @@ struct task_struct* running_thread();
 
 struct task_struct* pid2thread(int32_t pid);
 
-extern void init(void);
 
 void thread_init(void);
 void thread_start_init(void);

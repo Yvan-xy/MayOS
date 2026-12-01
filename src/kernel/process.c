@@ -1,4 +1,6 @@
 #include <kernel/tss.h>
+#include <lib/exec.h>
+#include <lib/printk.h>
 #include <lib/debug.h>
 #include <stdint.h>
 #include <kernel/thread.h>
@@ -12,9 +14,11 @@
 
 extern void intr_exit(void);
 
-/* Start the user process. */
-void start_process(void* filename_) {
-    void* function = filename_;
+/* Thread function of a new user process: set up the frame that enters ring
+ * 3 at the top of the PCB page, then load the program at path_ into the
+ * process with execv, which returns to user mode through that frame. */
+void start_process(void* path_) {
+    const char* path = path_;
     struct task_struct* cur = running_thread();
 
     /* The interrupt frame reserved by thread_create, at the top of the PCB
@@ -27,13 +31,17 @@ void start_process(void* filename_) {
 
     proc_stack->gs = 0;
     proc_stack->ds = proc_stack->es = proc_stack->fs = SELECTOR_U_DATA;
-    proc_stack->eip = (uint32_t)(uintptr_t)function;
     proc_stack->cs = SELECTOR_U_CODE;
     proc_stack->eflags = (EFLAGS_IOPL_0 | EFLAGS_MBS | EFLAGS_IF_1);
-    proc_stack->useresp = (uint32_t)(uintptr_t)get_a_page(PF_USER, USER_STACK3_VADDR) + PG_SIZE;
     proc_stack->ss = SELECTOR_U_DATA;
-    __asm__ __volatile__ ("movl %0, %%esp; jmp intr_exit" \
-                          : : "g" (proc_stack) : "memory");
+    if (get_a_page(PF_USER, USER_STACK3_VADDR) == NULL) {
+        PANIC("start_process: no memory for the user stack");
+    }
+
+    const char* argv[] = {path, NULL};
+    sys_execv(path, argv);     // only returns if the program can't be loaded
+    printk("start_process: cannot run %s\n", path);
+    PANIC("start_process: exec failed");
 }
 
 void page_dir_activate(struct task_struct* pthread) {
@@ -83,9 +91,9 @@ void create_user_vaddr_bitmap(struct task_struct* user_prog) {
     user_prog->heap_start = 0;
 }
 
-// create a user process that will run function `filename`, but don't
+// create a user process that will run the program at path, but don't
 // schedule it yet (see process_start)
-struct task_struct* process_create(void* filename, char* name) {
+struct task_struct* process_create(const char* path, char* name) {
     // PCB allocated in kernel memory pool
     struct task_struct* thread = get_kernel_pages(1);
     if (thread == NULL) {
@@ -93,7 +101,7 @@ struct task_struct* process_create(void* filename, char* name) {
     }
     init_thread(thread, name, default_prio);
     create_user_vaddr_bitmap(thread);
-    thread_create(thread, start_process, filename);
+    thread_create(thread, start_process, (void*)path);
     thread->pgdir = create_page_dir();
     block_desc_init(thread->u_block_desc);
     if (thread->userprog_vaddr.vaddr_bitmap.bits == NULL || thread->pgdir == NULL) {
@@ -114,6 +122,6 @@ void process_start(struct task_struct* thread) {
 }
 
 // create user process
-void process_execute(void* filename, char* name) {
-    process_start(process_create(filename, name));
+void process_execute(const char* path, char* name) {
+    process_start(process_create(path, name));
 }

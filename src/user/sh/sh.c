@@ -1,41 +1,86 @@
-#include <stdint.h>
-#include <system.h>
-#include <fs/fs.h>
-#include <fs/dir.h>
-#include <fs/file.h>
-#include <lib/user/assert.h>  // the shell runs in ring 3: no kernel PANIC/ASSERT
-#include <lib/printk.h>
-#include <lib/exec.h>
-#include <kernel/shell.h>
-#include <lib/user/syscall.h>
+/* /bin/sh: the MayOS shell. Builtins: ls cd pwd ps clear mkdir rmdir rm.
+ * Anything else is run as a program (fork + execv); there is no PATH, so
+ * give the path, e.g. /bin/cat. */
+#include <stddef.h>
+#include <stdbool.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+#include <dirent.h>
+#include <assert.h>
+
+#define cmd_len    128
+#define MAX_ARG_NR 16
+#define UNUSED __attribute__((unused))
+
+// ANSI colours; the console understands these SGR codes
+#define C_RESET     "\033[0m"
+#define C_RED       "\033[31m"
+#define C_GREEN     "\033[32m"
+#define C_MAGENTA   "\033[35m"
+#define C_CYAN      "\033[36m"
+#define C_LGREEN    "\033[92m"
+#define C_LBLUE     "\033[94m"
+
+static void make_clear_abs_path(char* path, char* wash_buf);
+static void builtin_ls(uint32_t argc, char** argv);
+static char* builtin_cd(uint32_t argc, char** argv);
+static int32_t builtin_mkdir(uint32_t argc, char** argv);
+static int32_t builtin_rmdir(uint32_t argc, char** argv);
+static int32_t builtin_rm(uint32_t argc, char** argv);
+static void builtin_pwd(uint32_t argc, char** argv);
+static void builtin_ps(uint32_t argc, char** argv);
+static void builtin_clear(uint32_t argc, char** argv);
+
+/* Copy the first component of pathname to name_res (a MAX_FILE_NAME_LEN
+ * buffer, always NUL-terminated; longer names are cut), return the rest of
+ * the path or NULL at the end. */
+static char* path_parse(char* pathname, char* name_res) {
+    uint32_t name_length = 0;
+    if (pathname[0] == '/') {  // parse and skip root directory
+        while (*(++pathname) == '/')
+            ;
+    }
+    while (*pathname != '/' && *pathname != 0) {
+        if (name_length < MAX_FILE_NAME_LEN - 1) {
+            name_res[name_length++] = *pathname;
+        }
+        pathname++;
+    }
+    name_res[name_length] = 0;
+    return pathname[0] == 0 ? NULL : pathname;
+}
+
+// true if pathname starts with the ELF magic (used to colour ls output)
+static bool is_elf(const char* pathname) {
+    char magic[4];
+    int32_t fd = open(pathname, O_RDONLY);
+    if (fd == -1) {
+        return false;
+    }
+    int32_t n = read(fd, magic, sizeof(magic));
+    close(fd);
+    return n == sizeof(magic) && magic[0] == 0x7f && magic[1] == 'E'
+           && magic[2] == 'L' && magic[3] == 'F';
+}
 
 static char cmd_line[cmd_len] = {0};
-char* argv[MAX_ARG_NR];
+static char* argv[MAX_ARG_NR];
 
-char cwd_cache[MAX_PATH_LEN] = {0};   // must hold any final_path, see builtin_cd
-char final_path[MAX_PATH_LEN] = {0};  // path buffer
+static char cwd_cache[MAX_PATH_LEN] = {0};   // must hold any final_path, see builtin_cd
+static char final_path[MAX_PATH_LEN] = {0};  // path buffer
 
-void print_prompt(void) {
-    settextcolor(GREEN, BLACK);
-    printf("dyf");
-    settextcolor(WHITE, BLACK);
-    printf("@");
-    settextcolor(CYAN, BLACK);
-    printf("localhost");
-    settextcolor(WHITE, BLACK);
-    printf(":");
-    settextcolor(MAGENTA, BLACK);
-    printf("%s", cwd_cache);
-    settextcolor(RED, BLACK);
-    printf(" >> ");
-    settextcolor(WHITE, BLACK);
+static void print_prompt(void) {
+    printf(C_GREEN "dyf" C_RESET "@" C_CYAN "localhost" C_RESET ":"
+           C_MAGENTA "%s" C_RED " >> " C_RESET, cwd_cache);
 }
 
 #define KEY_CTRL_C 255    // TTY_INT from the keyboard driver
 
 /* Read one line into buf (at most count - 1 chars, NUL-terminated).
  * Ctrl-L redraws, Ctrl-U clears the line, Ctrl-C drops it. */
-void readline(char* buf, int32_t count) {
+static void readline(char* buf, int32_t count) {
     ASSERT(buf != NULL && count > 0);
     char* pos = buf;
     while (read(FD_STDIN, pos, 1) != -1) {
@@ -81,7 +126,7 @@ void readline(char* buf, int32_t count) {
 }
 
 // parse cmd_str with token ( split word ), save pointers to argv table
-int32_t cmd_parse( char* cmd_str, char** argv, char token ) {
+static int32_t cmd_parse( char* cmd_str, char** argv, char token ) {
     ASSERT( cmd_str != NULL );
     int32_t arg_idx = 0;
     while ( arg_idx < MAX_ARG_NR ) {
@@ -118,9 +163,9 @@ int32_t cmd_parse( char* cmd_str, char** argv, char token ) {
     return argc;
 }
 
-int32_t argc = -1;
+static int32_t argc = -1;
 
-void my_shell(void) {
+int main(void) {
     // a restarted shell starts in / again: clear what the last one left here
     memset(cwd_cache, 0, sizeof(cwd_cache));
     cwd_cache[0] = '/';
@@ -164,13 +209,13 @@ void my_shell(void) {
         } else {
             int32_t pid = fork();
             if (pid < 0) {
-                printf("my_shell: fork failed\n");
+                printf("sh: fork failed\n");
             } else if (pid) {
                 /* parent process */
                 int32_t status;
                 int32_t child_pid = wait(&status);
                 if (child_pid == -1) {
-                    printf("my_shell: wait failed\n");
+                    printf("sh: wait failed\n");
                     continue;
                 }
                 printf("child_pid %d, status: %d\n", child_pid, status);
@@ -181,15 +226,15 @@ void my_shell(void) {
                 STAT file_stat;
                 memset(&file_stat, 0, sizeof(STAT));
                 if (stat(argv[0], &file_stat) == -1) {
-                    printf("my_shell: cannot access %s: No such file or directory\n", argv[0]);
+                    printf("sh: cannot access %s: No such file or directory\n", argv[0]);
                     exit(-1);
                 } else {
                     if (!is_elf(final_path)) {
-                        printf("my_shell: %s: is not a executable file\n", argv[0]);
+                        printf("sh: %s: is not a executable file\n", argv[0]);
                         exit(-1);
                     }
                     execv(argv[0], (const char**)argv);
-                    printf("my_shell: cannot execute %s\n", argv[0]);
+                    printf("sh: cannot execute %s\n", argv[0]);
                     exit(-1);
                 }
             }
@@ -203,7 +248,7 @@ void my_shell(void) {
 
 // TODO : buf length check
 // parse .. and . of old_abs_path to real_path, and store to new_abs_path
-void wash_path( char* old_abs_path, char* new_abs_path ) {
+static void wash_path( char* old_abs_path, char* new_abs_path ) {
     ASSERT( old_abs_path[ 0 ] == '/' );
     char name[ MAX_FILE_NAME_LEN ] = {0};
     char* sub_path = old_abs_path;
@@ -253,7 +298,7 @@ static bool components_fit( const char* path ) {
     return true;
 }
 
-void make_clear_abs_path( char* path, char* final_path ) {
+static void make_clear_abs_path( char* path, char* final_path ) {
     char abs_path[ MAX_PATH_LEN ] = {0};
     // judge whether abs path
     if ( path[ 0 ] != '/' ) {
@@ -280,7 +325,7 @@ void make_clear_abs_path( char* path, char* final_path ) {
     wash_path( abs_path, final_path );
 }
 
-void builtin_pwd( uint32_t argc, char** argv UNUSED ) {
+static void builtin_pwd( uint32_t argc, char** argv UNUSED ) {
     if ( argc != 1 ) {
         printf( "pwd: no argument support!\n" );
         return;
@@ -293,7 +338,7 @@ void builtin_pwd( uint32_t argc, char** argv UNUSED ) {
     }
 }
 
-char* builtin_cd( uint32_t argc, char** argv ) {
+static char* builtin_cd( uint32_t argc, char** argv ) {
     if ( argc > 2 ) {
         printf( "cd: only support 1 argument!\n" );
         return NULL;
@@ -315,7 +360,7 @@ char* builtin_cd( uint32_t argc, char** argv ) {
 }
 
 /* ls命令的内建函数 */
-void builtin_ls( uint32_t argc, char** argv ) {
+static void builtin_ls( uint32_t argc, char** argv ) {
     char* pathname = NULL;
     STAT file_stat;
     memset( &file_stat, 0, sizeof( STAT ) );
@@ -396,13 +441,13 @@ void builtin_ls( uint32_t argc, char** argv ) {
                 }
                 printf( "%c\t%d\t%d\t", ftype, dir_e->i_no, file_stat.st_size );
                 if ( dir_e->f_type == FT_DIRECTORY ) {
-                    settextcolor( LIGHT_BLUE, BLACK );
+                    printf( C_LBLUE );
                     printf( "%s\n", dir_e->filename );
-                    settextcolor( WHITE, BLACK );
+                    printf( C_RESET );
                 } else if ( is_elf(sub_pathname) ) {
-                    settextcolor( LIGHT_GREEN, BLACK );
+                    printf( C_LGREEN );
                     printf( "%s\n", dir_e->filename );
-                    settextcolor( WHITE, BLACK );
+                    printf( C_RESET );
                 } else {
                     printf( "%s\n", dir_e->filename );
                 }
@@ -412,13 +457,13 @@ void builtin_ls( uint32_t argc, char** argv ) {
                 sub_pathname[ pathname_len ] = 0;
                 strcat( sub_pathname, dir_e->filename );
                 if ( dir_e->f_type == FT_DIRECTORY ) {
-                    settextcolor( LIGHT_BLUE, BLACK );
+                    printf( C_LBLUE );
                     printf( "%s", dir_e->filename );
-                    settextcolor( WHITE, BLACK );
+                    printf( C_RESET );
                 } else if ( is_elf(sub_pathname) ) {
-                    settextcolor( LIGHT_GREEN, BLACK );
+                    printf( C_LGREEN );
                     printf( "%s", dir_e->filename );
-                    settextcolor( WHITE, BLACK );
+                    printf( C_RESET );
                 } else {
                     printf( "%s", dir_e->filename );
                 }
@@ -432,17 +477,17 @@ void builtin_ls( uint32_t argc, char** argv ) {
             printf( "Type\tNo.\tSize\tName\n" );
             printf( "-\t%d\t%d\t", file_stat.st_ino, file_stat.st_size );
             if ( is_elf(pathname) ) {
-                settextcolor( LIGHT_GREEN, BLACK );
+                printf( C_LGREEN );
                 printf( "%s\n", pathname );
-                settextcolor( WHITE, BLACK );
+                printf( C_RESET );
             } else {
                 printf( "%s\n", pathname );
             }
         } else {
             if ( is_elf(pathname) ) {
-                settextcolor( LIGHT_GREEN, BLACK );
+                printf( C_LGREEN );
                 printf( "%s\n", pathname );
-                settextcolor( WHITE, BLACK );
+                printf( C_RESET );
             } else {
                 printf( "%s\n", pathname );
             }
@@ -450,7 +495,7 @@ void builtin_ls( uint32_t argc, char** argv ) {
     }
 }
 
-void builtin_ps( uint32_t argc, char** argv UNUSED ) {
+static void builtin_ps( uint32_t argc, char** argv UNUSED ) {
     if ( argc != 1 ) {
         printf( "ps: no argument support!\n" );
         return;
@@ -458,7 +503,7 @@ void builtin_ps( uint32_t argc, char** argv UNUSED ) {
     ps();
 }
 
-void builtin_clear( uint32_t argc, char** argv UNUSED ) {
+static void builtin_clear( uint32_t argc, char** argv UNUSED ) {
     if ( argc != 1 ) {
         printf( "clear: no argument support!\n" );
         return;
@@ -466,7 +511,7 @@ void builtin_clear( uint32_t argc, char** argv UNUSED ) {
     clear();
 }
 
-int32_t builtin_mkdir( uint32_t argc, char** argv ) {
+static int32_t builtin_mkdir( uint32_t argc, char** argv ) {
     int32_t ret = -1;
     if ( argc != 2 ) {
         printf( "mkdir: only support 1 argument!\n" );
@@ -485,7 +530,7 @@ int32_t builtin_mkdir( uint32_t argc, char** argv ) {
     return ret;
 }
 
-int32_t builtin_rmdir( uint32_t argc, char** argv ) {
+static int32_t builtin_rmdir( uint32_t argc, char** argv ) {
     int32_t ret = -1;
     if ( argc != 2 ) {
         printf( "rmdir: only support 1 argument!\n" );
@@ -504,7 +549,7 @@ int32_t builtin_rmdir( uint32_t argc, char** argv ) {
     return ret;
 }
 
-int32_t builtin_rm( uint32_t argc, char** argv ) {
+static int32_t builtin_rm( uint32_t argc, char** argv ) {
     int32_t ret = -1;
     if ( argc != 2 ) {
         printf( "rm: only support 1 argument!\n" );
