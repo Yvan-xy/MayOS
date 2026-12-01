@@ -75,7 +75,8 @@ uint32_t* create_page_dir(void) {
     // page dir address store in the last entry of table.
     // update dir table address as new page dir physical address
     uint32_t new_page_phy_addr = addr_v2p((uint32_t)page_dir_vaddr);
-    page_dir_vaddr[1023] = new_page_phy_addr | PG_US_U | PG_RW_W | PG_P_1;
+    // supervisor-only: through this entry the page tables are mapped
+    page_dir_vaddr[1023] = new_page_phy_addr | PG_US_S | PG_RW_W | PG_P_1;
     return page_dir_vaddr;
 }
 

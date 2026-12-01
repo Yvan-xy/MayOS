@@ -203,6 +203,8 @@ static bool page_table_add(void* _vaddr, void* _page_phyaddr) {
     uint32_t page_phyaddr = (uint32_t)_page_phyaddr;
     uint32_t* pte = pte_ptr(vaddr);
     uint32_t* pde = pde_ptr(vaddr);
+    // only user space is reachable from ring 3
+    uint32_t us = vaddr < USER_SPACE_END ? PG_US_U : PG_US_S;
 
     if (!(*pde & PG_P_1)) {    // create PDE if not exist
         /* Page tables always come from the kernel pool, whatever pool the
@@ -214,7 +216,7 @@ static bool page_table_add(void* _vaddr, void* _page_phyaddr) {
             return false;
         }
 
-        *pde = (pde_phyaddr | PG_US_U | PG_RW_W | PG_P_1);
+        *pde = (pde_phyaddr | us | PG_RW_W | PG_P_1);
 
         /* Clear the new page table through the recursive mapping */
         memset((void*)((uint32_t)pte & 0xfffff000), 0, PG_SIZE);
@@ -224,7 +226,7 @@ static bool page_table_add(void* _vaddr, void* _page_phyaddr) {
     if (*pte & PG_P_1) {
         PANIC("page_table_add: PTE repeat!");
     }
-    *pte = (page_phyaddr | PG_US_U | PG_RW_W | PG_P_1);
+    *pte = (page_phyaddr | us | PG_RW_W | PG_P_1);
     return true;
 }
 
@@ -585,6 +587,56 @@ void kfree(void* ptr) {
 static bool page_mapped(uint32_t vaddr) {
     // only look at the PTE once its page table is known to exist
     return (*pde_ptr(vaddr) & PG_P_1) && (*pte_ptr(vaddr) & PG_P_1);
+}
+
+// the page at vaddr is mapped in the current address space, for ring 3
+static bool user_page_ok(uint32_t vaddr) {
+    uint32_t pde = *pde_ptr(vaddr);
+    if (!(pde & PG_P_1) || !(pde & PG_US_U)) {
+        return false;
+    }
+    uint32_t pte = *pte_ptr(vaddr);
+    return (pte & PG_P_1) && (pte & PG_US_U);
+}
+
+/* A syscall may use [ptr, ptr + len): it is user space, mapped in the
+ * calling process. Processes have one thread, so it stays mapped while the
+ * syscall runs. */
+bool user_range_ok(const void* ptr, uint32_t len) {
+    uint32_t start = (uint32_t)(uintptr_t)ptr;
+    uint32_t end = start + len;     // exclusive
+    if (len == 0) {
+        return true;
+    }
+    if (end < start || end > USER_SPACE_END) {
+        return false;
+    }
+    uint32_t page;
+    for (page = start & 0xfffff000; page < end; page += PG_SIZE) {
+        if (!user_page_ok(page)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* A syscall may read str: a NUL-terminated string of at most max_len bytes
+ * (NUL included) in mapped user space. */
+bool user_str_ok(const char* str, uint32_t max_len) {
+    uint32_t addr = (uint32_t)(uintptr_t)str;
+    uint32_t i;
+    for (i = 0; i < max_len; i++, addr++) {
+        if (addr >= USER_SPACE_END) {
+            return false;
+        }
+        if ((i == 0 || addr % PG_SIZE == 0) && !user_page_ok(addr & 0xfffff000)) {
+            return false;
+        }
+        if (*(const char*)(uintptr_t)addr == 0) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /* brk(2): move the end of the calling process's heap ("break") to new_brk.

@@ -3,7 +3,6 @@
 
 void init();
 void init_all();
-void sys_init(void);
 void print_logo();
 
 #endif

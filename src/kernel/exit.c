@@ -126,7 +126,9 @@ pid_t sys_wait(int32_t* status) {
         if (child_elem != NULL) {
             struct task_struct* child_thread =
                 elem2entry(struct task_struct, all_list_tag, child_elem);
-            *status = child_thread->exit_status;
+            if (status != NULL) {
+                *status = child_thread->exit_status;
+            }
 
             /* Get pid before PCB is collected. */
             uint16_t child_pid = child_thread->pid;

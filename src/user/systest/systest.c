@@ -193,6 +193,70 @@ static void test_write_deny(void) {
     unlink(path);
 }
 
+/* Syscalls reject pointers to kernel memory or to unmapped addresses, and
+ * user code can't touch kernel memory at all. */
+static int32_t raw_syscall(int32_t nr) {
+    int32_t ret;
+    asm volatile("int $0x80" : "=a"(ret) : "a"(nr) : "memory");
+    return ret;
+}
+
+static int killed_by_touching(volatile char* addr, int write) {
+    int pid = fork();
+    if (pid == 0) {
+        if (write) {
+            *addr = 1;
+        } else {
+            (void)*addr;
+        }
+        exit(0);
+    }
+    int status = 0;
+    return pid > 0 && wait(&status) == pid && status == -1;
+}
+
+static void test_bad_pointers(void) {
+    char* kernel = (char*)0xc0001500;       // kernel code
+    char* unmapped = (char*)0x30000000;     // nothing there
+    char* page_tables = (char*)0xfffff000;  // the page directory, via the recursive mapping
+    char buf[16];
+
+    CHECK("unknown syscall numbers fail", raw_syscall(1000) == -1 && raw_syscall(-1) == -1);
+    CHECK("write from kernel memory fails", write(1, kernel, 16) == -1);
+    CHECK("write from unmapped memory fails", write(1, unmapped, 16) == -1);
+    int fd = open("/logo.txt", O_RDONLY);
+    CHECK("read into kernel memory fails", read(fd, kernel, 16) == -1);
+    CHECK("read into unmapped memory fails", read(fd, unmapped, 16) == -1);
+    CHECK("the fd still works", read(fd, buf, 4) == 4);
+    close(fd);
+    CHECK("open with a kernel path fails", open(kernel, O_RDONLY) == -1);
+    CHECK("open with an unmapped path fails", open(unmapped, O_RDONLY) == -1);
+    CHECK("stat into kernel memory fails", stat("/logo.txt", (PSTAT)kernel) == -1);
+    CHECK("stat into NULL fails", stat("/logo.txt", NULL) == -1);
+    CHECK("getcwd into kernel memory fails", getcwd(kernel, 16) == NULL);
+    const char* bad_argv[] = {kernel, NULL};
+    CHECK("execv with a kernel argv string fails", execv("/bin/systest", bad_argv) == -1);
+    CHECK("execv with a kernel path fails", execv(kernel, bad_argv) == -1);
+    CHECK("execv with an unmapped argv fails", execv("/bin/systest", (const char**)unmapped) == -1);
+
+    // a buffer that runs off the end of the heap into unmapped memory
+    char* end = sbrk(0);
+    char* edge = (char*)(((uintptr_t)end + 4095) & ~4095u);
+    CHECK("write across the end of the heap fails", write(1, edge - 8, 64) == -1);
+
+    int pid = fork();
+    if (pid == 0) {
+        exit(5);
+    }
+    CHECK("wait into kernel memory fails", wait((int32_t*)kernel) == -1);
+    int status = 0;
+    CHECK("the child is still there to reap", wait(&status) == pid && status == 5);
+
+    CHECK("reading kernel memory kills", killed_by_touching(kernel, 0));
+    CHECK("writing kernel memory kills", killed_by_touching(kernel, 1));
+    CHECK("reading the page tables kills", killed_by_touching(page_tables, 0));
+}
+
 static void test_names(void) {
     CHECK("15-char name works", create_file("/abcdefghijklmno", "x", 1) == 1);
     CHECK("unlink 15-char name", unlink("/abcdefghijklmno") == 0);
@@ -479,6 +543,7 @@ int main(int argc, char** argv) {
     test_append_at_block_boundary();
     test_overwrite_and_seek();
     test_fork_shared_fd();
+    test_bad_pointers();
     test_dir_handles();
     test_write_deny();
     test_names();

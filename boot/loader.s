@@ -185,6 +185,9 @@ enter_kernel:
     jmp KERNEL_ENTRY
 
 ; -------------- create PDT &PTE -------------
+; Every mapping made here is the kernel's: supervisor-only (PG_US_S), so
+; user code can't touch kernel memory or, through the last (recursive) PDE,
+; the page tables.
 setup_page:
 
 ; clear directory first
@@ -200,7 +203,7 @@ setup_page:
     mov eax,PAGE_DIR_TABLE_POS
     add eax,0x1000
     mov ebx,eax
-    or eax, PG_US_U | PG_RW_W | PG_P
+    or eax, PG_US_S | PG_RW_W | PG_P
     mov [PAGE_DIR_TABLE_POS + 0x0], eax         ; first PDE
     mov [PAGE_DIR_TABLE_POS + 0xc00], eax       ; 0xc00 means 768th PDE, indicating 0xc0000000~ mem 
     sub eax, 0x1000
@@ -209,7 +212,7 @@ setup_page:
 ; create PTE
     mov ecx, 256
     xor esi,esi
-    mov edx, PG_US_U | PG_RW_W | PG_P
+    mov edx, PG_US_S | PG_RW_W | PG_P
 .create_pte:
     mov [ebx+esi*4],edx                         ; ebx:0x101000, write each PTE
     add edx,4096                                ; each PTE control 4K mem
@@ -219,7 +222,7 @@ setup_page:
 ; create kernel's other PDE
     mov eax, PAGE_DIR_TABLE_POS
     add eax,0x2000  ; second PDE addr
-    or eax,PG_US_U | PG_RW_W | PG_P
+    or eax,PG_US_S | PG_RW_W | PG_P
     mov ebx, PAGE_DIR_TABLE_POS
     mov ecx,254     ; 769~1022th PDE
     mov esi,769

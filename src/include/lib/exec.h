@@ -74,6 +74,9 @@ typedef struct {
 #define PT_SHLIB	5		/* Reserved */
 #define PT_PHDR		6		/* Entry for header table itself */
 
+#define MAX_EXEC_ARGS   16          // matches the shell's MAX_ARG_NR
+#define MAX_ARG_BYTES   2048        // argv strings + pointers, in the stack page
+
 int32_t sys_execv(const char* path, const char* argv[]);
 
 

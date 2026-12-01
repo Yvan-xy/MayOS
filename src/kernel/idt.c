@@ -1,7 +1,7 @@
 #include <kernel/idt.h>
 #include <lib/printk.h>
 #include <mayos/syscall.h>
-#include <kernel/init.h>
+#include <kernel/syscall.h>
 #include <kernel/interrupt.h>
 
 /* Declare an IDT of 256 entries. Although we will only use the
@@ -100,7 +100,7 @@ void idt_install() {
     irq_install();
 
     /* Syscall ISR Init */
-    sys_init();
+    syscall_init();
 
     // Install time interrupt 0x32
     timer_init();

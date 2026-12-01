@@ -4,6 +4,7 @@
 #include <lib/list.h>
 #include <kernel/bitmap.h>
 #include <stdint.h>
+#include <stdbool.h>
 
 enum pool_flags {
     PF_KERNEL = 1,  // Kernel memory pool
@@ -30,6 +31,8 @@ enum pool_flags {
 #define PG_RW_W 2   // R/W attribute bit, Read/Write/Execute
 #define PG_US_S 0   // U/S attribute bit, system level
 #define PG_US_U 4   // U/S attribute bit, user level
+
+#define USER_SPACE_END 0xc0000000  // user space is below, the kernel above
 
 #define PDE_MASK 0xffc00000     // 31 ~ 22 bits, PDE index
 #define PTE_MASK 0x003ff000     // 21 ~ 12 bits, PTE index
@@ -84,6 +87,10 @@ void free_a_phy_page(uint32_t pg_phy_addr);
 void mfree_page(enum pool_flags pf, void* _vaddr, uint32_t pg_cnt);
 
 uint32_t sys_brk(uint32_t new_brk);
+
+/* Checks for pointers that syscalls get from user programs. */
+bool user_range_ok(const void* ptr, uint32_t len);
+bool user_str_ok(const char* str, uint32_t max_len);
 void* kmalloc(uint32_t size);
 void kfree(void* ptr);
 

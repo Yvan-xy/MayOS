@@ -158,6 +158,7 @@ intr_exit:
 
 
 extern syscall_table
+extern syscall_count
 global _syscall
 _syscall:
     push 0
@@ -175,10 +176,16 @@ syscall_stub:
     push ecx    ; push arguments 2
     push ebx    ; push arguments 1
 
+    cmp eax, [syscall_count]        ; eax comes from user mode: bounds-check it
+    jae .bad_syscall
     call [syscall_table + eax * 4]  ; Call int function
+.done:
     add esp, 12                     ; Get through ebx, ecx, edx
     mov [esp + 11*4], eax           ; gs,fs,ex,ds,edi,esi,ebp,esp,ebx,edx,ecx
     jmp intr_exit
+.bad_syscall:
+    mov eax, -1
+    jmp .done
 
 
 global switch_to

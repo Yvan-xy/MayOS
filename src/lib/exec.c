@@ -10,8 +10,6 @@
 #define PG_SIZE         4096
 #define USER_STACK_TOP  0xc0000000
 #define MAX_PHNUM       64          // program headers we accept
-#define MAX_EXEC_ARGS   16          // matches the shell's MAX_ARG_NR
-#define MAX_ARG_BYTES   2048        // argv strings + pointers, in the stack page
 
 #define ET_EXEC         2
 #define EM_386          3
