@@ -1,0 +1,305 @@
+/* systest: exercises the syscalls from user space.
+ *
+ *   /bin/systest            run every test
+ *   /bin/systest dirfill    fill a directory past its direct blocks, then empty it
+ *   /bin/systest args ...   (used by the exec test) check the argv it was given
+ *
+ * Prints "FAIL ..." for each failed check and finishes with
+ * "systest done: N passed, M failed". The exit status is the failure count.
+ */
+#include <stdio.h>
+#include <string.h>
+#include <lib/user/syscall.h>
+
+static int passed, failed;
+
+static int bss_array[2048];             // must be zero after exec
+static int data_value = 0x12345678;     // must survive loading
+
+#define CHECK(name, cond)                                         \
+    do {                                                          \
+        if (cond) {                                               \
+            passed++;                                             \
+        } else {                                                  \
+            failed++;                                             \
+            printf("FAIL %s (systest.c:%d)\n", name, __LINE__);   \
+        }                                                         \
+    } while (0)
+
+static char pattern(int i) {
+    return 'a' + (i * 7 + i / 512) % 26;
+}
+
+static void fill(char* buf, int len, int seed) {
+    int i;
+    for (i = 0; i < len; i++) {
+        buf[i] = pattern(i + seed);
+    }
+}
+
+static int create_file(const char* path, const char* buf, int len) {
+    int fd = open(path, O_CREAT | O_RDWR);
+    if (fd < 0) {
+        return -1;
+    }
+    int n = len > 0 ? (int)write(fd, buf, len) : 0;
+    close(fd);
+    return n;
+}
+
+/* Read the whole file into buf, return the byte count or -1. */
+static int read_file(const char* path, char* buf, int cap) {
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        return -1;
+    }
+    int total = 0;
+    while (total < cap) {
+        int n = read(fd, buf + total, cap - total);
+        if (n <= 0) {
+            break;
+        }
+        total += n;
+    }
+    close(fd);
+    return total;
+}
+
+static void test_bss(void) {
+    int i, zero = 1;
+    for (i = 0; i < 2048; i++) {
+        if (bss_array[i]) {
+            zero = 0;
+        }
+    }
+    CHECK("bss is zeroed", zero);
+    CHECK("data segment is loaded", data_value == 0x12345678);
+}
+
+static void test_file_roundtrip(int len) {
+    const char* path = "/st_file";
+    char* buf = malloc(len);
+    char* back = malloc(len + 16);
+    CHECK("malloc for file test", buf != NULL && back != NULL);
+    if (buf == NULL || back == NULL) {
+        return;
+    }
+    fill(buf, len, len);
+    CHECK("create + write", create_file(path, buf, len) == len);
+    CHECK("read back size", read_file(path, back, len + 16) == len);
+    CHECK("read back data", memcmp(buf, back, len) == 0);
+    CHECK("unlink", unlink(path) == 0);
+    free(buf);
+    free(back);
+}
+
+/* Appending to a file whose size is a multiple of 512 used to write the new
+ * block to LBA 0 of the disk. */
+static void test_append_at_block_boundary(void) {
+    const char* path = "/st_append";
+    char buf[700], back[720];
+    fill(buf, 700, 3);
+    CHECK("create 512-byte file", create_file(path, buf, 512) == 512);
+
+    int fd = open(path, O_RDWR);
+    CHECK("reopen for append", fd >= 0);
+    CHECK("seek to end", lseek(fd, 0, SEEK_END) == 512);
+    CHECK("append", (int)write(fd, buf + 512, 188) == 188);
+    close(fd);
+
+    CHECK("appended size", read_file(path, back, 720) == 700);
+    CHECK("appended data", memcmp(buf, back, 700) == 0);
+    unlink(path);
+}
+
+static void test_overwrite_and_seek(void) {
+    const char* path = "/st_seek";
+    char back[16];
+    CHECK("create seek file", create_file(path, "0123456789", 10) == 10);
+
+    int fd = open(path, O_RDWR);
+    CHECK("seek set", lseek(fd, 3, SEEK_SET) == 3);
+    CHECK("overwrite", (int)write(fd, "abc", 3) == 3);
+    CHECK("seek cur", lseek(fd, 1, SEEK_CUR) == 7);
+    CHECK("seek end", lseek(fd, 0, SEEK_END) == 10);
+    CHECK("seek before start fails", lseek(fd, -1, SEEK_SET) == -1);
+    close(fd);
+
+    memset(back, 0, sizeof(back));
+    CHECK("overwritten size", read_file(path, back, 16) == 10);
+    CHECK("overwritten data", memcmp(back, "012abc6789", 10) == 0);
+    unlink(path);
+}
+
+static void test_names(void) {
+    CHECK("15-char name works", create_file("/abcdefghijklmno", "x", 1) == 1);
+    CHECK("unlink 15-char name", unlink("/abcdefghijklmno") == 0);
+    CHECK("16-char name is rejected", open("/abcdefghijklmnop", O_CREAT | O_RDWR) == -1);
+    CHECK("very long name is rejected",
+          open("/this_name_is_far_too_long_for_mayos", O_CREAT | O_RDWR) == -1);
+}
+
+static void test_dirs(void) {
+    STAT st;
+    CHECK("mkdir", mkdir("/st_dir") == 0);
+    CHECK("stat dir", stat("/st_dir", &st) == 0 && st.st_filetype == FT_DIRECTORY);
+    CHECK("file in dir", create_file("/st_dir/f", "hello", 5) == 5);
+    CHECK("rmdir non-empty fails", rmdir("/st_dir") == -1);
+    CHECK("unlink file in dir", unlink("/st_dir/f") == 0);
+    CHECK("rmdir", rmdir("/st_dir") == 0);
+    CHECK("stat removed dir fails", stat("/st_dir", &st) == -1);
+}
+
+static void test_malloc(void) {
+    int sizes[] = {1, 15, 16, 17, 100, 500, 1024, 1025, 3000, 9000};
+    char* ptrs[10];
+    int i, ok = 1;
+    for (i = 0; i < 10; i++) {
+        ptrs[i] = malloc(sizes[i]);
+        if (ptrs[i] == NULL) {
+            ok = 0;
+            continue;
+        }
+        memset(ptrs[i], i + 1, sizes[i]);
+    }
+    for (i = 0; i < 10; i++) {
+        int j;
+        for (j = 0; ptrs[i] && j < sizes[i]; j++) {
+            if (ptrs[i][j] != i + 1) {
+                ok = 0;
+            }
+        }
+    }
+    CHECK("malloc blocks don't overlap", ok);
+    for (i = 0; i < 10; i++) {
+        if (ptrs[i]) {
+            free(ptrs[i]);
+        }
+    }
+    free(NULL);
+    CHECK("free(NULL) is a no-op", 1);
+}
+
+static void test_fork_wait(void) {
+    int i, ok = 1;
+    for (i = 0; i < 10; i++) {
+        int pid = fork();
+        if (pid == 0) {
+            exit(7);
+        }
+        int status = 0;
+        if (pid <= 0 || wait(&status) != pid || status != 7) {
+            ok = 0;
+        }
+    }
+    CHECK("fork + exit + wait, 10 times", ok);
+}
+
+static void test_nested_fork(void) {
+    int pid = fork();
+    if (pid == 0) {
+        int grandchild = fork();
+        if (grandchild == 0) {
+            exit(3);
+        }
+        int status = 0;
+        int got = wait(&status);
+        exit(got == grandchild && status == 3 ? 5 : 1);
+    }
+    int status = 0;
+    CHECK("fork from a forked process", pid > 0 && wait(&status) == pid && status == 5);
+}
+
+static void test_exec_args(void) {
+    int pid = fork();
+    if (pid == 0) {
+        const char* args[] = {"/bin/systest", "args", "hello", "world", NULL};
+        execv("/bin/systest", args);
+        exit(99);   // exec failed
+    }
+    int status = 0;
+    CHECK("exec passes argv", pid > 0 && wait(&status) == pid && status == 42);
+}
+
+static int check_args(int argc, char** argv) {
+    return argc == 4 && !strcmp(argv[1], "args") && !strcmp(argv[2], "hello") &&
+           !strcmp(argv[3], "world") && argv[4] == NULL ? 42 : 1;
+}
+
+static void test_user_fault(void) {
+    int pid = fork();
+    if (pid == 0) {
+        volatile int* p = (int*)0;
+        *p = 1;     // page fault: the kernel must kill only this process
+        exit(0);
+    }
+    int status = 0;
+    CHECK("faulting child is killed", pid > 0 && wait(&status) == pid && status == -1);
+}
+
+static void test_large_stdout_write(void) {
+    char buf[1300];
+    int i;
+    for (i = 0; i < 1300; i++) {
+        buf[i] = (i % 65 == 64) ? '\n' : '.';
+    }
+    buf[1299] = '\n';
+    CHECK("1300-byte write to stdout", (int)write(1, buf, 1300) == 1300);
+}
+
+static void test_dirfill(void) {
+    char name[24];
+    int i, ok = 1;
+    const int count = 260;  // 12 direct blocks hold 250 entries besides . and ..
+    CHECK("mkdir fill dir", mkdir("/st_fill") == 0);
+    for (i = 0; i < count && ok; i++) {
+        sprintf(name, "/st_fill/f%d", i);
+        if (create_file(name, "", 0) != 0) {
+            printf("create %s failed\n", name);
+            ok = 0;
+        }
+    }
+    CHECK("create 260 files", ok);
+    for (i = 0; i < count && ok; i++) {
+        sprintf(name, "/st_fill/f%d", i);
+        if (unlink(name) != 0) {
+            printf("unlink %s failed\n", name);
+            ok = 0;
+        }
+    }
+    CHECK("unlink 260 files", ok);
+    CHECK("rmdir fill dir", rmdir("/st_fill") == 0);
+}
+
+static int report(void) {
+    printf("systest done: %d passed, %d failed\n", passed, failed);
+    return failed;
+}
+
+int main(int argc, char** argv) {
+    if (argc >= 2 && !strcmp(argv[1], "args")) {
+        return check_args(argc, argv);
+    }
+    if (argc >= 2 && !strcmp(argv[1], "dirfill")) {
+        test_dirfill();
+        return report();
+    }
+
+    CHECK("getpid", getpid() > 0);
+    test_bss();
+    test_malloc();
+    test_file_roundtrip(100);
+    test_file_roundtrip(512);
+    test_file_roundtrip(1500);
+    test_file_roundtrip(8000);      // needs the indirect block
+    test_append_at_block_boundary();
+    test_overwrite_and_seek();
+    test_names();
+    test_dirs();
+    test_fork_wait();
+    test_nested_fork();
+    test_exec_args();
+    test_user_fault();
+    test_large_stdout_write();
+    return report();
+}

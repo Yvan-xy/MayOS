@@ -68,16 +68,30 @@ DEPS := $(KERNEL_OBJS:.o=.d) $(ULIB_OBJS:.o=.d) \
 
 # ------------------------------------------------------------------- qemu --
 
-QEMU_FLAGS := -M pc -m 32 -no-reboot \
-              -drive file=$(BUILD)/hd.img,format=raw,if=ide,index=0,media=disk \
-              -drive file=$(BUILD)/hd80M.img,format=raw,if=ide,index=1,media=disk
+# The kernel never writes sda, so it is opened with snapshot=on (read-only
+# base file): several QEMU instances can share it, e.g. `make run` and
+# `make test` at the same time. Each instance needs its own sdb image.
+QEMU_FLAGS = -M pc -m 32 -no-reboot \
+             -drive file=$(BUILD)/hd.img,format=raw,if=ide,index=0,media=disk,snapshot=on \
+             -drive file=$(1),format=raw,if=ide,index=1,media=disk
 QEMU_EXTRA ?=
+
+TEST_DIR := $(BUILD)/test
+
+# $(call install_user_progs,IMAGE): copy every user program, stripped, to /bin.
+define install_user_progs
+	@for p in $(USER_PROGS); do \
+	    strip -o $(1).strip.tmp $$p && \
+	    $(PYTHON) tools/mayfs.py $(1) put $(1).strip.tmp /bin/$$(basename $$p) || exit 1; \
+	    echo "  installed /bin/$$(basename $$p)"; \
+	done; rm -f $(1).strip.tmp
+endef
 
 # ---------------------------------------------------------------- targets --
 
-.PHONY: all kernel user run debug test reset-fs clean
+.PHONY: all kernel user run debug test test-dirfill reset-fs clean
 
-all: $(BUILD)/hd.img $(BUILD)/hd80M.img $(BUILD)/kernel.elf user
+all: $(BUILD)/hd.img $(BUILD)/hd80M.installed $(BUILD)/kernel.elf user
 
 kernel: $(BUILD)/kernel.bin
 
@@ -130,9 +144,15 @@ $(BUILD)/hd80M.img: | $(FS_IMAGE)
 	@mkdir -p $(@D)
 	cp --sparse=never $(FS_IMAGE) $@
 
+# User programs go to /bin. Reinstalled whenever a program changes or the
+# image was modified (e.g. by running the OS); installing is idempotent.
+$(BUILD)/hd80M.installed: $(BUILD)/hd80M.img $(USER_PROGS) tools/mayfs.py
+	$(call install_user_progs,$(BUILD)/hd80M.img)
+	@touch $@
+
 reset-fs:
-	rm -f $(BUILD)/hd80M.img
-	$(MAKE) $(BUILD)/hd80M.img
+	rm -f $(BUILD)/hd80M.img $(BUILD)/hd80M.installed
+	$(MAKE) $(BUILD)/hd80M.installed
 
 # User programs --------------------------------------------------------------
 
@@ -160,17 +180,40 @@ $(foreach s,$(USER_PROG_SRCS),$(eval $(call USER_PROG_RULE,$(s))))
 # The VGA console is drawn in the terminal. Quit with Esc then 2 (QEMU
 # monitor), then type "quit". Console output is also logged to build/serial.log.
 run: all
-	$(QEMU) $(QEMU_FLAGS) -display curses -serial file:$(BUILD)/serial.log $(QEMU_EXTRA)
+	$(QEMU) $(call QEMU_FLAGS,$(BUILD)/hd80M.img) -display curses \
+	    -serial file:$(BUILD)/serial.log $(QEMU_EXTRA)
 
 debug: all
-	$(QEMU) $(QEMU_FLAGS) -display curses -serial file:$(BUILD)/serial.log -s -S $(QEMU_EXTRA)
+	$(QEMU) $(call QEMU_FLAGS,$(BUILD)/hd80M.img) -display curses \
+	    -serial file:$(BUILD)/serial.log -s -S $(QEMU_EXTRA)
+
+# Tests boot a fresh copy of the filesystem disk with the current user
+# programs, then check the disk's consistency after QEMU exits.
+define fresh_test_image
+	rm -rf $(TEST_DIR) && mkdir -p $(TEST_DIR)
+	cp --sparse=never $(FS_IMAGE) $(TEST_DIR)/hd80M.img
+	$(call install_user_progs,$(TEST_DIR)/hd80M.img)
+endef
+
+TEST_RUN = $(PYTHON) tools/qemu_shell.py \
+           --qemu "$(QEMU) $(call QEMU_FLAGS,$(TEST_DIR)/hd80M.img) $(QEMU_EXTRA)" \
+           --log $(TEST_DIR)/console.log
 
 test: all
-	$(PYTHON) tools/qemu_shell.py --qemu "$(QEMU) $(QEMU_FLAGS) $(QEMU_EXTRA)" \
-	    --log $(BUILD)/test.log \
+	$(fresh_test_image)
+	$(TEST_RUN) \
 	    -c pwd -e '^/$$' \
 	    -c ps -e 'PID' -e 'init' -e 'shell' \
-	    -c 'ls -l' -e 'Type'
+	    -c 'ls -l' -e 'Type' \
+	    -c '/bin/systest' -e 'systest done: [0-9]+ passed, 0 failed'
+	$(PYTHON) tools/mayfs.py $(TEST_DIR)/hd80M.img check
+
+# Slow: fills a directory past its 12 direct blocks and empties it again.
+test-dirfill: all
+	$(fresh_test_image)
+	$(TEST_RUN) --timeout 900 \
+	    -c '/bin/systest dirfill' -e 'systest done: [0-9]+ passed, 0 failed'
+	$(PYTHON) tools/mayfs.py $(TEST_DIR)/hd80M.img check
 
 clean:
 	rm -rf $(BUILD)

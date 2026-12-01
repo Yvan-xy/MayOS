@@ -29,14 +29,24 @@ Console output is also mirrored to COM1 and saved in `build/serial.log`.
 Other targets:
 
 * `make debug`: like `run`, but QEMU waits for gdb on port 1234 (`build/kernel.elf` has symbols)
+* `make test-dirfill`: slow test that fills a directory past its direct blocks
 * `make reset-fs`: throw away changes made to the filesystem disk
 * `make clean`: remove `build/`
+
+`make test` boots a fresh copy of the filesystem disk, runs a few shell commands and
+`/bin/systest` (`src/user/systest`, which exercises the syscalls), then checks the disk
+with `tools/mayfs.py check`.
 
 Disk layout:
 
 * `build/hd.img` (sda) is generated: MBR at sector 0, loader at sector 2, kernel at sector 9.
 * `build/hd80M.img` (sdb) is copied from the committed `hd80M.img` on first use, so running
-  the OS never modifies the committed image. `sdb1` is mounted as `/`.
+  the OS never modifies the committed image. `sdb1` is mounted as `/`. Every user program is
+  installed to `/bin` on each build.
+
+`tools/mayfs.py` reads and writes the filesystem from the host (`ls`, `get`, `put`, `mkdir`,
+`rm`, `check`), e.g. `python3 tools/mayfs.py build/hd80M.img ls /bin`. Don't use it on an
+image that QEMU has open.
 
 `tools/qemu_shell.py` drives the shell through the QEMU monitor and checks the output;
 run it with `-h` to write your own scenarios.
@@ -79,9 +89,8 @@ The MayOS sdk's head file is in the `include/lib/user` and `stdio.h string.h`. P
 `src/user/<name>.c` or `src/user/<name>/<name>.c`; `make user` links it with `build/libMay.a`
 and writes the ELF file to `build/user/<name>`.
 
-For example, `src/user/cat/cat.c` becomes `build/user/cat`.
-
-There is no host tool yet to copy a built program into the filesystem image.
+For example, `src/user/cat/cat.c` becomes `build/user/cat`, installed as `/bin/cat`.
+The shell has no `PATH` lookup, so run it as `/bin/cat`.
 
 
 ### License
