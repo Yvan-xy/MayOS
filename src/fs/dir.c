@@ -1,6 +1,7 @@
 #include <fs/dir.h>
 #include <fs/file.h>
 #include <lib/debug.h>
+#include <lib/printk.h>
 
 DIR root_dir;  // root directory, static
 
@@ -12,7 +13,11 @@ void open_root_dir( PPARTITION part ) {
 
 // open inode of part , return dir pointer
 PDIR dir_open( PPARTITION part, uint32_t inode_no ) {
-    PDIR pdir = ( PDIR )sys_malloc( sizeof( DIR ) );
+    // kernel memory: opendir hands the pointer to user space as a handle
+    PDIR pdir = ( PDIR )kmalloc( sizeof( DIR ) );
+    if ( pdir == NULL ) {
+        PANIC( "dir_open: out of kernel memory" );
+    }
     pdir->inode = inode_open( part, inode_no );
     pdir->dir_pos = 0;
     return pdir;
@@ -28,9 +33,9 @@ bool search_dir_entry( PPARTITION part, PDIR pdir, const char* name, PDIR_ENTRY 
     ASSERT( strlen( name ) <= MAX_FILE_NAME_LEN );
 
     // blocks: 12*4 + 128*4 bytes
-    uint32_t* all_blocks = ( uint32_t* )sys_malloc( 48 + 512 );
+    uint32_t* all_blocks = ( uint32_t* )kmalloc( 48 + 512 );
     if ( all_blocks == NULL ) {
-        printk( "Search_dir_entry: sys_malloc for all_blocks failed!\n" );
+        printk( "search_dir_entry: kmalloc for all_blocks failed!\n" );
         return false;
     }
 
@@ -43,12 +48,11 @@ bool search_dir_entry( PPARTITION part, PDIR pdir, const char* name, PDIR_ENTRY 
 
     if ( pdir->inode->i_sectors[ 12 ] != 0 ) {
         // cope with primary indirect blocks
-        printk( "Print pdir12th:  %d", pdir->inode->i_sectors[ 12 ] );
         ide_read( part->my_disk, pdir->inode->i_sectors[ 12 ], all_blocks + 12, 1 );
     }
     // all_blocks stores all entry tables
 
-    uint8_t* buf = ( uint8_t* )sys_malloc( SECTOR_SIZE );
+    uint8_t* buf = ( uint8_t* )kmalloc( SECTOR_SIZE );
     PDIR_ENTRY p_de = ( PDIR_ENTRY )buf;  // p_de points to dir table
     uint32_t dir_entry_size = part->sb->dir_entry_size;
     uint32_t dir_entry_cnt = SECTOR_SIZE / dir_entry_size;  // entry count in a sector
@@ -67,8 +71,8 @@ bool search_dir_entry( PPARTITION part, PDIR pdir, const char* name, PDIR_ENTRY 
             // find it and copy to dir_e
             if ( !strcmp( p_de->filename, name ) ) {
                 memcpy( dir_e, p_de, dir_entry_size );
-                sys_free( buf );
-                sys_free( all_blocks );
+                kfree( buf );
+                kfree( all_blocks );
                 return true;
             }
             dir_entry_idx++;
@@ -78,8 +82,8 @@ bool search_dir_entry( PPARTITION part, PDIR pdir, const char* name, PDIR_ENTRY 
         p_de = ( PDIR_ENTRY )buf;       // p_de points to the last entry of the sector, reset it
         memset( buf, 0, SECTOR_SIZE );  // reset to iterate next block
     }
-    sys_free( buf );
-    sys_free( all_blocks );
+    kfree( buf );
+    kfree( all_blocks );
     return false;
 }
 
@@ -93,7 +97,7 @@ void dir_close( PDIR dir ) {
         return;
     }
     inode_close( dir->inode );
-    sys_free( dir );
+    kfree( dir );
 }
 
 // init dir entry (p_de)
@@ -123,6 +127,11 @@ bool sync_dir_entry( PDIR parent_dir, PDIR_ENTRY p_de, void* io_buf ) {
     while ( block_idx < 12 ) {
         all_blocks[ block_idx ] = dir_inode->i_sectors[ block_idx ];
         block_idx++;
+    }
+    // without this, a directory past 12 blocks got a new indirect table
+    // that replaced the existing one
+    if ( dir_inode->i_sectors[ 12 ] != 0 ) {
+        ide_read( cur_part->my_disk, dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );
     }
 
     PDIR_ENTRY dir_e = ( PDIR_ENTRY )io_buf;
@@ -277,6 +286,7 @@ bool delete_dir_entry( PPARTITION part, PDIR pdir, uint32_t inode_no, void* io_b
                     if ( all_blocks[ indirect_block_idx ] != 0 ) {
                         indirect_blocks++;
                     }
+                    indirect_block_idx++;
                 }
                 ASSERT( indirect_blocks >= 1 );  // contains this target block
 
@@ -382,8 +392,7 @@ int32_t dir_remove( PDIR parent_dir, PDIR child_dir ) {
         ASSERT( child_dir_inode->i_sectors[ block_idx ] == 0 );
         block_idx++;
     }
-    void* io_buf = sys_malloc( SECTOR_SIZE * 2 );
-    // TODO : sector size optimize
+    void* io_buf = kmalloc( SECTOR_SIZE * 2 );
     if ( io_buf == NULL ) {
         printk( "dir_remove: malloc io_buf failed\n" );
         return -1;
@@ -394,6 +403,6 @@ int32_t dir_remove( PDIR parent_dir, PDIR child_dir ) {
 
     // release sectors and sync inode and block bitmap
     inode_release( cur_part, child_dir_inode->i_number );
-    sys_free( io_buf );
+    kfree( io_buf );
     return 0;
 }

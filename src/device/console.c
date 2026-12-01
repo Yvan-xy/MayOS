@@ -22,6 +22,16 @@ void console_put_str(char* str) {
     console_release();
 }
 
+/* Print exactly count bytes: buf needn't be NUL-terminated. */
+void console_put_bytes(const char* buf, uint32_t count) {
+    uint32_t i;
+    console_acquire();
+    for (i = 0; i < count; i++) {
+        putch(buf[i]);
+    }
+    console_release();
+}
+
 void console_put_char(uint8_t ch) {
     console_acquire();
     putch(ch);

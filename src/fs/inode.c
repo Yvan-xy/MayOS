@@ -36,7 +36,7 @@ static void inode_locate( PPARTITION part, uint32_t inode_no, PINODE_POSITION in
 // write inode to partition
 // io_buf is the buffer to ide write
 void inode_sync( PPARTITION part, PINODE inode, void* io_buf ) {
-    uint8_t inode_no = inode->i_number;
+    uint32_t inode_no = inode->i_number;
     INODE_POSITION inode_pos;
     inode_locate( part, inode_no, &inode_pos );  // store inode position info to inode_pos
     ASSERT( inode_pos.sec_lba <= ( part->start_lba + part->sec_cnt ) );
@@ -90,34 +90,20 @@ PINODE inode_open( PPARTITION part, uint32_t inode_no ) {
     // get inode position
     inode_locate( part, inode_no, &inode_pos );
 
-    // temporarily claer pgdir to malloc kernel memory for inode to share with all app
-    // when we free this inode, we should clear pgdir as well.
-    struct task_struct* cur = running_thread();
-    uint32_t* cur_pagedir_bak = cur->pgdir;
-    cur->pgdir = NULL;
-    inode_found = ( PINODE )sys_malloc( sizeof( INODE ) );
-    // recover pgdir
-    cur->pgdir = cur_pagedir_bak;
-
-    char* inode_buf;
-    if ( inode_pos.two_sec ) {
-        // cope with two sectors
-        inode_buf = ( char* )sys_malloc( 1024 );
-
-        ide_read( part->my_disk, inode_pos.sec_lba, inode_buf, 2 );
-    } else {
-        // cope with one sector
-
-        inode_buf = ( char* )sys_malloc( 512 );
-        ide_read( part->my_disk, inode_pos.sec_lba, inode_buf, 1 );
+    // in-memory inodes are shared by every process: kernel memory
+    inode_found = ( PINODE )kmalloc( sizeof( INODE ) );
+    char* inode_buf = ( char* )kmalloc( 1024 );
+    if ( inode_found == NULL || inode_buf == NULL ) {
+        PANIC( "inode_open: out of kernel memory" );
     }
+    ide_read( part->my_disk, inode_pos.sec_lba, inode_buf, inode_pos.two_sec ? 2 : 1 );
     memcpy( inode_found, inode_buf + inode_pos.off_size, sizeof( INODE ) );
 
     // according to the Locality_of_reference, we add this inode to the front of the open_cnts lists
     list_push( &part->open_inodes, &inode_found->inode_tag );
     inode_found->i_open_cnts = 1;
 
-    sys_free( inode_buf );
+    kfree( inode_buf );
     return inode_found;
 }
 
@@ -127,13 +113,7 @@ void inode_close( PINODE inode ) {
     if ( --inode->i_open_cnts == 0 ) {
         // if inode_open_cnts==0, i.e. no application use this inode, then remove this inode
         list_remove( &inode->inode_tag );
-        // clear pgdir to free kernel memory
-        // inode memory is shared with all applications
-        struct task_struct* cur = running_thread();
-        uint32_t* cur_pagedir_bak = cur->pgdir;
-        cur->pgdir = NULL;
-        sys_free( inode );
-        cur->pgdir = cur_pagedir_bak;
+        kfree( inode );
     }
     set_intr_status( old_status );
 }
@@ -211,9 +191,9 @@ void inode_release( PPARTITION part, uint32_t inode_no ) {
     // iode_delete is only for debug.
     // it's no need to clear inode in the disk.
     // The inode is allocated in bitmap, it can be replaced when it was realloced again.
-    void* io_buf = sys_malloc( 1024 );
+    void* io_buf = kmalloc( 1024 );
     inode_delete( part, inode_no, io_buf );
-    sys_free( io_buf );
+    kfree( io_buf );
     /***********************************************/
 
     inode_close( inode_to_del );

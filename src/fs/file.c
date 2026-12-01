@@ -4,7 +4,9 @@
 #include <lib/printk.h>
 #include <kernel/thread.h>
 #include <kernel/interrupt.h>
-#define DEFAULT_SECS 1
+
+#define DIRECT_BLOCKS   12
+#define MAX_FILE_BLOCKS 140     // 12 direct + 128 in the single indirect block
 
 // file_table
 FILE file_table[ MAX_FILE_OPEN ];
@@ -74,16 +76,13 @@ void bitmap_sync( PPARTITION part, uint32_t bit_idx, uint8_t btmp_type ) {
     uint8_t* bitmap_off;
 
     // cope with INODE_BITMAP or BLOCK_BITMAP
-    switch ( btmp_type ) {
-    case INODE_BITMAP:
+    if ( btmp_type == INODE_BITMAP ) {
         sec_lba = part->sb->inode_bitmap_lba + offset_sector;
         bitmap_off = part->inode_bitmap.bits + offset_size;
-        break;
-
-    case BLOCK_BITMAP:
+    } else {
+        ASSERT( btmp_type == BLOCK_BITMAP );
         sec_lba = part->sb->block_bitmap_lba + offset_sector;
         bitmap_off = part->block_bitmap.bits + offset_size;
-        break;
     }
     // sync a sector
     ide_write( part->my_disk, sec_lba, bitmap_off, 1 );
@@ -92,9 +91,9 @@ void bitmap_sync( PPARTITION part, uint32_t bit_idx, uint8_t btmp_type ) {
 // create file and return its fd
 // return -1 if fail
 int32_t file_create( PDIR parent_dir, char* filename, uint8_t flag ) {
-    void* io_buf = sys_malloc( 1024 );  // buffer
+    void* io_buf = kmalloc( 1024 );  // buffer
     if ( io_buf == NULL ) {
-        printk( "in file_creat: sys_malloc for io_buf failed\n" );
+        printk( "in file_creat: kmalloc for io_buf failed\n" );
         return -1;
     }
 
@@ -104,12 +103,14 @@ int32_t file_create( PDIR parent_dir, char* filename, uint8_t flag ) {
     int32_t inode_no = inode_bitmap_alloc( cur_part );
     if ( inode_no == -1 ) {
         printk( "in file_creat: allocate inode failed\n" );
+        kfree( io_buf );
         return -1;
     }
 
-    PINODE new_file_inode = ( PINODE )sys_malloc( sizeof( INODE ) );
+    // in-memory inodes are shared by every process (open_inodes): kernel memory
+    PINODE new_file_inode = ( PINODE )kmalloc( sizeof( INODE ) );
     if ( new_file_inode == NULL ) {
-        printk( "file_create: sys_malloc for inode failded\n" );
+        printk( "file_create: kmalloc for inode failded\n" );
         rollback_step = 1;
         goto rollback;
     }
@@ -126,6 +127,7 @@ int32_t file_create( PDIR parent_dir, char* filename, uint8_t flag ) {
     file_table[ fd_idx ].fd_inode = new_file_inode;
     file_table[ fd_idx ].fd_pos = 0;
     file_table[ fd_idx ].fd_flag = flag;
+    file_table[ fd_idx ].fd_refs = 1;
     file_table[ fd_idx ].fd_inode->write_deny = false;
 
     DIR_ENTRY new_dir_entry;
@@ -156,8 +158,12 @@ int32_t file_create( PDIR parent_dir, char* filename, uint8_t flag ) {
     list_push( &cur_part->open_inodes, &new_file_inode->inode_tag );
     new_file_inode->i_open_cnts = 1;
 
-    sys_free( io_buf );
-    return pcb_fd_install( fd_idx );
+    kfree( io_buf );
+    int32_t local_fd = pcb_fd_install( fd_idx );
+    if ( local_fd == -1 ) {
+        file_close( &file_table[ fd_idx ] );     // the file exists, but there's no fd for it
+    }
+    return local_fd;
 
     /* error handler: rollback to recover resources */
 rollback:
@@ -166,13 +172,13 @@ rollback:
         /* reset file_table */
         memset( &file_table[ fd_idx ], 0, sizeof( FILE ) );
     case 2:
-        sys_free( new_file_inode );
+        kfree( new_file_inode );
     case 1:
         /* reset inode_no in inode bitmap */
         bitmap_set( &cur_part->inode_bitmap, inode_no, 0 );
         break;
     }
-    sys_free( io_buf );
+    kfree( io_buf );
     return -1;
 }
 
@@ -183,226 +189,167 @@ int32_t file_open( uint32_t inode_no, uint8_t flag ) {
         printk( "Exceed max open files\n" );
         return -1;
     }
-    file_table[ fd_idx ].fd_inode = inode_open( cur_part, inode_no );
-    file_table[ fd_idx ].fd_pos = 0;  // reset fd_pos to 0, i.e. point to file head when initially open file
-    file_table[ fd_idx ].fd_flag = flag;
-    bool* write_deny = &file_table[ fd_idx ].fd_inode->write_deny;
+    PINODE inode = inode_open( cur_part, inode_no );
 
-    if ( flag & O_WRONLY || flag & O_RDWR ) {  // judge write
+    if ( flag & O_WRONLY || flag & O_RDWR ) {  // only one writer at a time
         INTR_STATUS old_status = close_intr();
-        if ( !( *write_deny ) ) {
-            *write_deny = true;  // set write deny
-            set_intr_status( old_status );
-        } else {  // since occupied, write deny fail
-            set_intr_status( old_status );
+        bool busy = inode->write_deny;
+        inode->write_deny = true;
+        set_intr_status( old_status );
+        if ( busy ) {
+            inode_close( inode );
             printk( "File cannot be write now, try again later\n" );
             return -1;
         }
     }
-    return pcb_fd_install( fd_idx );
+
+    file_table[ fd_idx ].fd_inode = inode;
+    file_table[ fd_idx ].fd_pos = 0;  // reset fd_pos to 0, i.e. point to file head when initially open file
+    file_table[ fd_idx ].fd_flag = flag;
+    file_table[ fd_idx ].fd_refs = 1;
+
+    int32_t local_fd = pcb_fd_install( fd_idx );
+    if ( local_fd == -1 ) {
+        file_close( &file_table[ fd_idx ] );
+    }
+    return local_fd;
 }
 
-// close file
+// close file: drop one reference (fork shares open files), release the
+// inode with the last one
 int32_t file_close( PFILE file ) {
-    if ( file == NULL ) {
+    if ( file == NULL || file->fd_inode == NULL ) {
         return -1;
     }
-    file->fd_inode->write_deny = false;
+    ASSERT( file->fd_refs > 0 );
+    if ( --file->fd_refs > 0 ) {
+        return 0;
+    }
+    if ( file->fd_flag & ( O_WRONLY | O_RDWR ) ) {     // this file held write_deny
+        file->fd_inode->write_deny = false;
+    }
     inode_close( file->fd_inode );
     file->fd_inode = NULL;
     return 0;
 }
 
-/*  write count bytes from buf to file
+/* The data blocks of an inode as one array, all_blocks[0..139]: 12 direct
+ * blocks, then the 128 entries of the indirect block. 0 = not allocated. */
+static void block_map_load( PINODE inode, uint32_t* all_blocks ) {
+    memset( all_blocks, 0, MAX_FILE_BLOCKS * sizeof( uint32_t ) );
+    memcpy( all_blocks, inode->i_sectors, DIRECT_BLOCKS * sizeof( uint32_t ) );
+    if ( inode->i_sectors[ DIRECT_BLOCKS ] != 0 ) {
+        ide_read( cur_part->my_disk, inode->i_sectors[ DIRECT_BLOCKS ], all_blocks + DIRECT_BLOCKS, 1 );
+    }
+}
+
+static int32_t alloc_synced_block( void ) {
+    int32_t lba = block_bitmap_alloc( cur_part );
+    if ( lba != -1 ) {
+        bitmap_sync( cur_part, lba - cur_part->sb->data_start_lba, BLOCK_BITMAP );
+    }
+    return lba;
+}
+
+/* LBA of block idx, allocating it (and the indirect block) if needed. Sets
+ * *table_dirty when the indirect block's entries change; the caller writes
+ * them back. Returns -1 if the disk is full. */
+static int32_t block_map_get( PINODE inode, uint32_t* all_blocks, uint32_t idx, bool* table_dirty ) {
+    ASSERT( idx < MAX_FILE_BLOCKS );
+    if ( all_blocks[ idx ] != 0 ) {
+        return all_blocks[ idx ];
+    }
+    if ( idx >= DIRECT_BLOCKS && inode->i_sectors[ DIRECT_BLOCKS ] == 0 ) {
+        int32_t table = alloc_synced_block();
+        if ( table == -1 ) {
+            return -1;
+        }
+        inode->i_sectors[ DIRECT_BLOCKS ] = table;
+        *table_dirty = true;
+    }
+    int32_t lba = alloc_synced_block();
+    if ( lba == -1 ) {
+        return -1;
+    }
+    all_blocks[ idx ] = lba;
+    if ( idx < DIRECT_BLOCKS ) {
+        inode->i_sectors[ idx ] = lba;
+    } else {
+        *table_dirty = true;
+    }
+    return lba;
+}
+
+/*  write count bytes from buf to file at its current position, growing the
+    file as needed
     return written bytes number if success
     return -1 if fail
  */
 int32_t file_write( PFILE file, const void* buf, uint32_t count ) {
-    if ( ( file->fd_inode->i_size + count ) > ( BLOCK_SIZE * 140 ) ) {  // file maximum support 512*140=71680 bytes
-        printk( "Exceed max file_size 71680 bytes, write file failed\n" );
-        return -1;
+    PINODE inode = file->fd_inode;
+    uint32_t pos = file->fd_pos;
+    if ( count == 0 ) {
+        return 0;
     }
-    uint8_t* io_buf = sys_malloc( BLOCK_SIZE );
-    if ( io_buf == NULL ) {
-        printk( "file_write: sys_malloc for io_buf failed\n" );
-        return -1;
-    }
-    uint32_t* all_blocks = ( uint32_t* )sys_malloc( BLOCK_SIZE + 48 );  // record all blocks addr
-    if ( all_blocks == NULL ) {
-        printk( "file_write: sys_malloc for all_blocks failed\n" );
+    if ( pos + count < pos || pos + count > BLOCK_SIZE * MAX_FILE_BLOCKS ) {
+        printk( "Exceed max file_size %d bytes, write file failed\n", BLOCK_SIZE * MAX_FILE_BLOCKS );
         return -1;
     }
 
-    const uint8_t* src = buf;       // src points to original data buffer
-    uint32_t bytes_written = 0;     // written bytes size
-    uint32_t size_left = count;     // left bytes size
-    int32_t block_lba = -1;         // block lba address
-    uint32_t block_bitmap_idx = 0;  // block index in block_bitmap, used when bitmap_sync
-    uint32_t sec_idx;               // sector index
-    uint32_t sec_lba;               // sector lba address
-    uint32_t sec_off_bytes;         // bytes offset in sector
-    uint32_t sec_left_bytes;        // left bytes in sector
-    uint32_t chunk_size;            // data size each time write to disk
-    int32_t indirect_block_table;   // primary indirect block table
-    uint32_t block_idx;             // block index
+    // 2 sectors: inode_sync may read an inode spanning two sectors into it
+    uint8_t* io_buf = kmalloc( 2 * BLOCK_SIZE );
+    uint32_t* all_blocks = kmalloc( MAX_FILE_BLOCKS * sizeof( uint32_t ) );
+    if ( io_buf == NULL || all_blocks == NULL ) {
+        printk( "file_write: kmalloc failed\n" );
+        kfree( io_buf );
+        kfree( all_blocks );
+        return -1;
+    }
+    block_map_load( inode, all_blocks );
 
-    // judge file first write. alloc a block if first write
-    if ( file->fd_inode->i_sectors[ 0 ] == 0 ) {
-        block_lba = block_bitmap_alloc( cur_part );
-        if ( block_lba == -1 ) {
-            printk( "file_write: block_bitmap_alloc failed\n" );
-            return -1;
+    const uint8_t* src = buf;
+    uint32_t written = 0;
+    bool table_dirty = false;
+    while ( written < count ) {
+        uint32_t idx = pos / BLOCK_SIZE;
+        uint32_t off = pos % BLOCK_SIZE;
+        uint32_t chunk = BLOCK_SIZE - off;
+        if ( chunk > count - written ) {
+            chunk = count - written;
         }
-        file->fd_inode->i_sectors[ 0 ] = block_lba;
 
-        // sync the alloced block to disk
-        block_bitmap_idx = block_lba - cur_part->sb->data_start_lba;
-        ASSERT( block_bitmap_idx != 0 );
-        bitmap_sync( cur_part, block_bitmap_idx, BLOCK_BITMAP );
+        bool fresh = all_blocks[ idx ] == 0;
+        int32_t lba = block_map_get( inode, all_blocks, idx, &table_dirty );
+        if ( lba == -1 ) {
+            printk( "file_write: disk full\n" );
+            break;
+        }
+        if ( chunk < BLOCK_SIZE ) {     // keep the rest of the block
+            if ( fresh ) {
+                memset( io_buf, 0, BLOCK_SIZE );
+            } else {
+                ide_read( cur_part->my_disk, lba, io_buf, 1 );
+            }
+        }
+        memcpy( io_buf + off, src + written, chunk );
+        ide_write( cur_part->my_disk, lba, io_buf, 1 );
+
+        pos += chunk;
+        written += chunk;
     }
 
-    // occupied blocks number before write
-    uint32_t file_has_used_blocks = file->fd_inode->i_size / BLOCK_SIZE + 1;
-
-    // occupied blocks number after write
-    uint32_t file_will_use_blocks = ( file->fd_inode->i_size + count ) / BLOCK_SIZE + 1;
-    ASSERT( file_will_use_blocks <= 140 );
-
-    // whether need new blocks to store
-    uint32_t add_blocks = file_will_use_blocks - file_has_used_blocks;
-
-    // store all blocks address to all_blocks. i.e. sectors address
-    if ( add_blocks == 0 ) {
-        // write data in the same sector(block)
-        if ( file_has_used_blocks <= 12 ) {
-            block_idx = file_has_used_blocks - 1;  // point to the last used block
-            all_blocks[ block_idx ] = file->fd_inode->i_sectors[ block_idx ];
-        } else {
-            // use indirect block
-            ASSERT( file->fd_inode->i_sectors[ 12 ] != 0 );
-            indirect_block_table = file->fd_inode->i_sectors[ 12 ];
-            ide_read( cur_part->my_disk, indirect_block_table, all_blocks + 12, 1 );
-        }
-    } else {
-        // Three cases:
-        /* 1st case: 12 direct block is enough */
-        if ( file_will_use_blocks <= 12 ) {
-            /* write spare sector address to all_blocks */
-            block_idx = file_has_used_blocks - 1;
-            ASSERT( file->fd_inode->i_sectors[ block_idx ] != 0 );
-            all_blocks[ block_idx ] = file->fd_inode->i_sectors[ block_idx ];
-
-            /* write needed sectors address all_blocks */
-            block_idx = file_has_used_blocks;  // new blocks index to alloc
-            while ( block_idx < file_will_use_blocks ) {
-                block_lba = block_bitmap_alloc( cur_part );
-                if ( block_lba == -1 ) {
-                    printk( "file_write: block_bitmap_alloc for case 1 failed\n" );
-                    return -1;
-                }
-
-                // ensure init state in unused sector
-                ASSERT( file->fd_inode->i_sectors[ block_idx ] == 0 );
-                file->fd_inode->i_sectors[ block_idx ] = all_blocks[ block_idx ] = block_lba;
-
-                // sync the alloced block to disk
-                block_bitmap_idx = block_lba - cur_part->sb->data_start_lba;
-                bitmap_sync( cur_part, block_bitmap_idx, BLOCK_BITMAP );
-
-                block_idx++;  // next block index to alloc
-            }
-        } else if ( file_has_used_blocks <= 12 && file_will_use_blocks > 12 ) {
-            // 2nd case : old data in direct block, new data will use indirect block
-            block_idx = file_has_used_blocks - 1;
-            all_blocks[ block_idx ] = file->fd_inode->i_sectors[ block_idx ];
-
-            // create indirect block table
-            block_lba = block_bitmap_alloc( cur_part );
-            if ( block_lba == -1 ) {
-                printk( "file_write: block_bitmap_alloc for case 2 failed\n" );
-                return -1;
-            }
-
-            ASSERT( file->fd_inode->i_sectors[ 12 ] == 0 );  // ensure indirect block not alloced
-            // alloc indirect block table
-            indirect_block_table = file->fd_inode->i_sectors[ 12 ] = block_lba;
-
-            block_idx = file_has_used_blocks;
-            while ( block_idx < file_will_use_blocks ) {
-                block_lba = block_bitmap_alloc( cur_part );
-                if ( block_lba == -1 ) {
-                    printk( "file_write: block_bitmap_alloc for case 2 failed\n" );
-                    return -1;
-                }
-
-                if ( block_idx < 12 ) {  // new 0~11th block store to all_blocks
-                    ASSERT( file->fd_inode->i_sectors[ block_idx ] == 0 );
-                    file->fd_inode->i_sectors[ block_idx ] = all_blocks[ block_idx ] = block_lba;
-                } else {
-                    all_blocks[ block_idx ] = block_lba;
-                }
-
-                block_bitmap_idx = block_lba - cur_part->sb->data_start_lba;
-                bitmap_sync( cur_part, block_bitmap_idx, BLOCK_BITMAP );
-
-                block_idx++;
-            }
-            ide_write( cur_part->my_disk, indirect_block_table, all_blocks + 12, 1 );  // sync indirect block table to disk
-        } else if ( file_has_used_blocks > 12 ) {
-            // 3rd case: new data use indirect block
-            ASSERT( file->fd_inode->i_sectors[ 12 ] != 0 );
-            indirect_block_table = file->fd_inode->i_sectors[ 12 ];  // get indirect block table address
-
-            // get all indirect blocks addr
-            ide_read( cur_part->my_disk, indirect_block_table, all_blocks + 12, 1 );
-
-            block_idx = file_has_used_blocks;
-            while ( block_idx < file_will_use_blocks ) {
-                block_lba = block_bitmap_alloc( cur_part );
-                if ( block_lba == -1 ) {
-                    printk( "file_write: block_bitmap_alloc for case 3 failed\n" );
-                    return -1;
-                }
-                all_blocks[ block_idx++ ] = block_lba;
-
-                block_bitmap_idx = block_lba - cur_part->sb->data_start_lba;
-                bitmap_sync( cur_part, block_bitmap_idx, BLOCK_BITMAP );
-            }
-            ide_write( cur_part->my_disk, indirect_block_table, all_blocks + 12, 1 );  // sync indirect block table
-        }
+    if ( table_dirty ) {
+        ide_write( cur_part->my_disk, inode->i_sectors[ DIRECT_BLOCKS ], all_blocks + DIRECT_BLOCKS, 1 );
     }
-
-    bool first_write_block = true;
-    /* block address record to all_blocks */
-    file->fd_pos = file->fd_inode->i_size - 1;
-    while ( bytes_written < count ) {  // write all data
-        memset( io_buf, 0, BLOCK_SIZE );
-        sec_idx = file->fd_inode->i_size / BLOCK_SIZE;
-        sec_lba = all_blocks[ sec_idx ];
-        sec_off_bytes = file->fd_inode->i_size % BLOCK_SIZE;
-        sec_left_bytes = BLOCK_SIZE - sec_off_bytes;
-
-        /* write chunk size */
-        chunk_size = size_left < sec_left_bytes ? size_left : sec_left_bytes;
-        if ( first_write_block ) {
-            ide_read( cur_part->my_disk, sec_lba, io_buf, 1 );
-            first_write_block = false;
-        }
-        memcpy( io_buf + sec_off_bytes, src, chunk_size );
-        ide_write( cur_part->my_disk, sec_lba, io_buf, 1 );
-        // TODO : debug test
-        printk( "file write at lba 0x%x\n", sec_lba );
-
-        src += chunk_size;                     // update src point
-        file->fd_inode->i_size += chunk_size;  // update size
-        file->fd_pos += chunk_size;
-        bytes_written += chunk_size;
-        size_left -= chunk_size;
+    if ( pos > inode->i_size ) {
+        inode->i_size = pos;
     }
-    inode_sync( cur_part, file->fd_inode, io_buf );
-    sys_free( all_blocks );
-    sys_free( io_buf );
-    return bytes_written;
+    file->fd_pos = pos;
+    inode_sync( cur_part, inode, io_buf );
+
+    kfree( all_blocks );
+    kfree( io_buf );
+    return written > 0 ? ( int32_t )written : -1;
 }
 
 /*  read count bytes from file to buf
@@ -410,97 +357,50 @@ int32_t file_write( PFILE file, const void* buf, uint32_t count ) {
     return -1 if reach the end or fail
     */
 int32_t file_read( PFILE file, void* buf, uint32_t count ) {
-    uint8_t* buf_dst = ( uint8_t* )buf;
-    uint32_t size = count, size_left = size;
-
-    // if count larger than left bytes, we read the left bytes
-    if ( ( file->fd_pos + count ) > file->fd_inode->i_size ) {
-        size = file->fd_inode->i_size - file->fd_pos;
-        size_left = size;
-        if ( size == 0 ) {  // reach the file end
-            return -1;
-        }
+    PINODE inode = file->fd_inode;
+    if ( count == 0 ) {
+        return 0;
     }
-
-    uint8_t* io_buf = sys_malloc( BLOCK_SIZE );
-    if ( io_buf == NULL ) {
-        printk( "file_read: sys_malloc for io_buf failed\n" );
-    }
-
-    uint32_t* all_blocks = ( uint32_t* )sys_malloc( BLOCK_SIZE + 48 );
-    if ( all_blocks == NULL ) {
-        printk( "file_read: sys_malloc for all_blocks failed\n" );
+    if ( file->fd_pos >= inode->i_size ) {  // reach the file end
         return -1;
     }
+    uint32_t size = inode->i_size - file->fd_pos;
+    if ( size > count ) {
+        size = count;
+    }
 
-    uint32_t block_read_start_idx = file->fd_pos / BLOCK_SIZE;           // data block start idx
-    uint32_t block_read_end_idx = ( file->fd_pos + size ) / BLOCK_SIZE;  // data block end idx
-    uint32_t read_blocks = block_read_start_idx - block_read_end_idx;
-    ASSERT( block_read_start_idx < 139 && block_read_end_idx < 139 );
+    uint8_t* io_buf = kmalloc( BLOCK_SIZE );
+    uint32_t* all_blocks = kmalloc( MAX_FILE_BLOCKS * sizeof( uint32_t ) );
+    if ( io_buf == NULL || all_blocks == NULL ) {
+        printk( "file_read: kmalloc failed\n" );
+        kfree( io_buf );
+        kfree( all_blocks );
+        return -1;
+    }
+    block_map_load( inode, all_blocks );
 
-    int32_t indirect_block_table;  // indirect block table addr
-    uint32_t block_idx;
-
-    // store block address to all_blocks
-    if ( read_blocks == 0 ) {  // data block start idx == data block end idx, read in the same sector
-        ASSERT( block_read_end_idx == block_read_start_idx );
-        if ( block_read_end_idx < 12 ) {  // direct block
-            block_idx = block_read_end_idx;
-            all_blocks[ block_idx ] = file->fd_inode->i_sectors[ block_idx ];
-        } else {  // indirect block
-            indirect_block_table = file->fd_inode->i_sectors[ 12 ];
-            ide_read( cur_part->my_disk, indirect_block_table, all_blocks + 12, 1 );
+    uint8_t* dst = buf;
+    uint32_t done = 0;
+    while ( done < size ) {
+        uint32_t idx = file->fd_pos / BLOCK_SIZE;
+        uint32_t off = file->fd_pos % BLOCK_SIZE;
+        uint32_t chunk = BLOCK_SIZE - off;
+        if ( chunk > size - done ) {
+            chunk = size - done;
         }
-    } else {                              // read more than 1 sectors
-        // case1: start and end in the direct block
-        if ( block_read_end_idx < 12 ) {  // end in the direct block
-            block_idx = block_read_start_idx;
-            while ( block_idx <= block_read_end_idx ) {
-                all_blocks[ block_idx ] = file->fd_inode->i_sectors[ block_idx ];
-                block_idx++;
-            }
-        } else if ( block_read_start_idx < 12 && block_read_end_idx >= 12 ) {
-            // case2: across direct and indirect block
-            // write direct block address
-            block_idx = block_read_start_idx;
-            while ( block_idx < 12 ) {
-                all_blocks[ block_idx ] = file->fd_inode->i_sectors[ block_idx ];
-                block_idx++;
-            }
-            ASSERT( file->fd_inode->i_sectors[ 12 ] != 0 );  // assert indirect block allocated
 
-            // write indirect block address
-            indirect_block_table = file->fd_inode->i_sectors[ 12 ];
-            ide_read( cur_part->my_disk, indirect_block_table, all_blocks + 12, 1 );  // read indirect block table
+        if ( all_blocks[ idx ] == 0 ) {     // hole: reads as zeros
+            memset( io_buf, 0, BLOCK_SIZE );
         } else {
-            // case3: data in the indirect block
-            ASSERT( file->fd_inode->i_sectors[ 12 ] != 0 );
-            indirect_block_table = file->fd_inode->i_sectors[ 12 ];
-            ide_read( cur_part->my_disk, indirect_block_table, all_blocks + 12, 1 );  // read indirect block table
+            ide_read( cur_part->my_disk, all_blocks[ idx ], io_buf, 1 );
         }
+        memcpy( dst + done, io_buf + off, chunk );
+
+        file->fd_pos += chunk;
+        done += chunk;
     }
 
-    // read data according to all_blocks
-    uint32_t sec_idx, sec_lba, sec_off_bytes, sec_left_bytes, chunk_size;
-    uint32_t bytes_read = 0;
-    while ( bytes_read < size ) {
-        sec_idx = file->fd_pos / BLOCK_SIZE;
-        sec_lba = all_blocks[ sec_idx ];
-        sec_off_bytes = file->fd_pos % BLOCK_SIZE;
-        sec_left_bytes = BLOCK_SIZE - sec_off_bytes;
-        chunk_size = size_left < sec_left_bytes ? size_left : sec_left_bytes;  // bytes to read
-
-        memset( io_buf, 0, BLOCK_SIZE );
-        ide_read( cur_part->my_disk, sec_lba, io_buf, 1 );
-        memcpy( buf_dst, io_buf + sec_off_bytes, chunk_size );
-
-        buf_dst += chunk_size;
-        file->fd_pos += chunk_size;
-        bytes_read += chunk_size;
-        size_left -= chunk_size;
-    }
-
-    sys_free( all_blocks );
-    sys_free( io_buf );
-    return bytes_read;
+    kfree( all_blocks );
+    kfree( io_buf );
+    return done;
 }

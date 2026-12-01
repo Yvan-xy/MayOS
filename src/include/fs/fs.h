@@ -60,7 +60,7 @@ int32_t sys_unlink( const char* pathname );
 int32_t sys_mkdir( const char* pathname );
 struct _DIR* sys_opendir( const char* name );
 int32_t sys_closedir( struct _DIR* dir );
-struct _DIR_ENTRY* sys_readdir( struct _DIR* dir );
+struct _dir_entry* sys_readdir( struct _DIR* dir );
 void sys_rewinddir( struct _DIR* dir );
 int32_t sys_rmdir( const char* pathname );
 char* sys_getcwd( char* buf, uint32_t size );

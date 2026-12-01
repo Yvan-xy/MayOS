@@ -54,7 +54,7 @@ int32_t mkdir(const char* pathname);
 PDIR opendir(const char* name);
 int32_t closedir(PDIR dir);
 int32_t rmdir(const char* pathname);
-struct _DIR_ENTRY* readdir(PDIR dir);
+struct _dir_entry* readdir(PDIR dir);
 void rewinddir(PDIR dir);
 int32_t stat(const char* path, PSTAT buf);
 int32_t chdir(const char* path);

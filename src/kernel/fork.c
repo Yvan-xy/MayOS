@@ -154,14 +154,14 @@ static void build_child_stack(struct task_struct* child_thread) {
     child_thread->self_kstack = ebp_ptr_in_thread_stack;
 }
 
-// update inode open cnt
-static void update_inode_open_cnts(struct task_struct* thread) {
+// the child's fds point at the same open files (and offsets) as the parent's
+static void share_open_files(struct task_struct* thread) {
     int32_t local_fd = 3, global_fd = 0;
     while ( local_fd < MAX_FILES_OPEN_PER_PROC ) {
         global_fd = thread->fd_table[ local_fd ];
         ASSERT(global_fd < MAX_FILE_OPEN);
         if ( global_fd != -1 ) {
-            file_table[global_fd].fd_inode->i_open_cnts++;
+            file_table[global_fd].fd_refs++;
         }
         local_fd++;
     }
@@ -204,8 +204,8 @@ static int32_t copy_process(struct task_struct* child_thread,
     // 4. build child thread stack and modify its pid as 0
     build_child_stack( child_thread );
 
-    // 5. update inode cnts
-    update_inode_open_cnts( child_thread );
+    // 5. share open files
+    share_open_files( child_thread );
     return 0;
 }
 

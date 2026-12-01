@@ -27,5 +27,6 @@ PINODE inode_open(PPARTITION part, uint32_t inode_no);
 void inode_sync(PPARTITION part, PINODE inode, void* io_buf);
 void inode_init(uint32_t inode_no, PINODE new_inode);
 void inode_close(PINODE inode);
+void inode_release(PPARTITION part, uint32_t inode_no);
 
 #endif

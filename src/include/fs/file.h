@@ -7,7 +7,8 @@
 typedef struct _FILE {
     uint32_t fd_pos;   // offset starts with 0
     uint32_t fd_flag;  // operate flag
-    PINODE fd_inode;
+    PINODE fd_inode;   // NULL: free slot
+    uint32_t fd_refs;  // process fds pointing here: fork shares open files
 } FILE, *PFILE;
 
 // standard file descriptor
@@ -29,7 +30,10 @@ extern FILE file_table[ MAX_FILE_OPEN ];
 int32_t inode_bitmap_alloc( PPARTITION part );
 int32_t block_bitmap_alloc( PPARTITION part );
 int32_t file_create( PDIR parent_dir, char* filename, uint8_t flag );
+int32_t file_open( uint32_t inode_no, uint8_t flag );
+int32_t file_close( PFILE file );
 int32_t file_read( PFILE file, void* buf, uint32_t count );
+int32_t file_write( PFILE file, const void* buf, uint32_t count );
 void bitmap_sync( PPARTITION part, uint32_t bit_idx, uint8_t btmp );
 int32_t get_free_slot_in_global( void );
 int32_t pcb_fd_install( int32_t globa_fd_idx );

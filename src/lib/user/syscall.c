@@ -110,7 +110,7 @@ int32_t closedir( PDIR dir ) {
     return _syscall1(SYS_CLOSEDIR, dir);
 }
 
-struct _DIR_ENTRY* readdir( PDIR dir ) {
+struct _dir_entry* readdir( PDIR dir ) {
     return _syscall1(SYS_READDIR, dir);
 }
 

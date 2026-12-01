@@ -133,6 +133,29 @@ static void test_overwrite_and_seek(void) {
     unlink(path);
 }
 
+/* fork shares open files: a child closing its copy (or exiting) must not
+ * close the parent's. */
+static void test_fork_shared_fd(void) {
+    const char* path = "/st_shared";
+    char back[8];
+    CHECK("create shared file", create_file(path, "abcdef", 6) == 6);
+    int fd = open(path, O_RDONLY);
+    CHECK("open shared file", fd >= 0);
+    CHECK("read before fork", read(fd, back, 3) == 3 && !memcmp(back, "abc", 3));
+    int pid = fork();
+    if (pid == 0) {
+        close(fd);
+        exit(0);
+    }
+    int status = 0;
+    CHECK("child closes its fd", pid > 0 && wait(&status) == pid && status == 0);
+    CHECK("parent fd still works", read(fd, back, 3) == 3 && !memcmp(back, "def", 3));
+    CHECK("close shared file", close(fd) == 0);
+    CHECK("closing it twice fails", close(fd) == -1);
+    CHECK("closing a bad fd fails", close(7) == -1 && close(-5) == -1 && close(100) == -1);
+    unlink(path);
+}
+
 static void test_names(void) {
     CHECK("15-char name works", create_file("/abcdefghijklmno", "x", 1) == 1);
     CHECK("unlink 15-char name", unlink("/abcdefghijklmno") == 0);
@@ -341,7 +364,11 @@ int main(int argc, char** argv) {
     test_file_roundtrip(8000);      // needs the indirect block
     test_append_at_block_boundary();
     test_overwrite_and_seek();
+    test_fork_shared_fd();
     test_names();
+    CHECK("relative path is rejected", open("st_rel", O_CREAT | O_RDWR) == -1);
+    CHECK("unlink / is rejected", unlink("/") == -1 && unlink("/..") == -1);
+    CHECK("bad open flags are rejected", open("/logo.txt", 0x80) == -1);
     test_dirs();
     process_tests();
     test_large_stdout_write();

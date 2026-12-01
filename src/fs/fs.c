@@ -2,6 +2,8 @@
 #include <fs/dir.h>
 #include <fs/file.h>
 #include <lib/debug.h>
+#include <lib/printk.h>
+#include <dev/console.h>
 #include <dev/keyboard.h>
 #include <fs/superblock.h>
 
@@ -16,10 +18,10 @@ static bool mount_partition(list_elem* pelem, void* arg ) {
         PDISK hd = cur_part->my_disk;
 
         // malloc sb_buf to store super block from disk
-        PSUPER_BLOCK sb_buf = ( PSUPER_BLOCK )sys_malloc( SECTOR_SIZE );
+        PSUPER_BLOCK sb_buf = ( PSUPER_BLOCK )kmalloc( SECTOR_SIZE );
 
         // create super block of cur_part in memory
-        cur_part->sb = ( PSUPER_BLOCK )sys_malloc( sizeof( SUPER_BLOCK ) );
+        cur_part->sb = ( PSUPER_BLOCK )kmalloc( sizeof( SUPER_BLOCK ) );
         if ( cur_part->sb == NULL ) {
             PANIC( "alloc memory failed!" );
         }
@@ -32,7 +34,7 @@ static bool mount_partition(list_elem* pelem, void* arg ) {
         memcpy( cur_part->sb, sb_buf, sizeof( SUPER_BLOCK ) );
 
         // read disk's bitmap to memory
-        cur_part->block_bitmap.bits = ( uint8_t* )sys_malloc( sb_buf->block_bitmap_sectors * SECTOR_SIZE );
+        cur_part->block_bitmap.bits = ( uint8_t* )kmalloc( sb_buf->block_bitmap_sectors * SECTOR_SIZE );
         if ( cur_part->block_bitmap.bits == NULL ) {
             PANIC( "alloc memory failed!" );
         }
@@ -43,7 +45,7 @@ static bool mount_partition(list_elem* pelem, void* arg ) {
 
         /**********     read inode bitmap from disk to memory    ************/
         // printk( "Going to malloc %d  %d\n", sb_buf->inode_bitmap_sectors, sb_buf->inode_bitmap_sectors * SECTOR_SIZE );
-        cur_part->inode_bitmap.bits = ( uint8_t* )sys_malloc( sb_buf->inode_bitmap_sectors * SECTOR_SIZE );
+        cur_part->inode_bitmap.bits = ( uint8_t* )kmalloc( sb_buf->inode_bitmap_sectors * SECTOR_SIZE );
         if ( cur_part->inode_bitmap.bits == NULL ) {
             PANIC( "alloc memory failed!" );
         }
@@ -53,6 +55,7 @@ static bool mount_partition(list_elem* pelem, void* arg ) {
         /********************************************************************/
 
         list_init( &cur_part->open_inodes );
+        kfree( sb_buf );
         printk( "mount %s done!\n", part->name );
         // return true to stop list_traversal because we have coped with the
         // cur_part
@@ -119,7 +122,7 @@ static void partition_format( PPARTITION part ) {
     // get buf size
     uint32_t buf_size = ( sb.block_bitmap_sectors >= sb.inode_bitmap_sectors ? sb.block_bitmap_sectors : sb.inode_bitmap_sectors );
     buf_size = ( buf_size >= sb.inode_table_sectors ? buf_size : sb.inode_table_sectors ) * SECTOR_SIZE;
-    uint8_t* buf = ( uint8_t* )sys_malloc( buf_size );  // zero set memory
+    uint8_t* buf = ( uint8_t* )kmalloc( buf_size );  // zero set memory
 
     /**************************************
      * 2 init block bitmap and write to sb.block_bitmap_lba *
@@ -187,9 +190,12 @@ static void partition_format( PPARTITION part ) {
 
     printk( "   root_dir_lba:%p\n", sb.data_start_lba );
     printk( "%s format done\n", part->name );
-    sys_free( buf );
+    kfree( buf );
 }
 
+/* Copy the first component of pathname to name_res (a MAX_FILE_NAME_LEN
+ * buffer, always NUL-terminated; longer names are cut, path_ok rejects
+ * them), return the rest of the path or NULL at the end. */
 char* path_parse( char* pathname, char* name_res ) {
     uint32_t name_length = 0;
     if ( pathname[ 0 ] == '/' ) {  // parse and skip root directory
@@ -198,14 +204,12 @@ char* path_parse( char* pathname, char* name_res ) {
     }
 
     while ( *pathname != '/' && *pathname != 0 ) {
-        *name_res++ = *pathname++;
-        name_length++;
+        if ( name_length < MAX_FILE_NAME_LEN - 1 ) {
+            name_res[ name_length++ ] = *pathname;
+        }
+        pathname++;
     }
-
-    // TODO : name length check
-    if ( name_length > MAX_FILE_NAME_LEN ) {
-        printk( "File name is too long while path parse!\n" );
-    }
+    name_res[ name_length ] = 0;
 
     if ( pathname[ 0 ] == 0 ) {
         return NULL;
@@ -230,6 +234,29 @@ int32_t path_depth_cnt( char* pathname ) {
         }
     }
     return depth;
+}
+
+/* Syscalls take absolute paths, shorter than MAX_PATH_LEN, whose components
+ * fit in a directory entry (MAX_FILE_NAME_LEN - 1 chars plus NUL). */
+static bool path_ok( const char* pathname ) {
+    uint32_t len, component = 0;
+    if ( pathname == NULL || pathname[ 0 ] != '/' ) {
+        printk( "%s: not an absolute path\n", pathname == NULL ? "(null)" : pathname );
+        return false;
+    }
+    for ( len = 0; pathname[ len ] != 0; len++ ) {
+        if ( len >= MAX_PATH_LEN - 1 ) {
+            printk( "path too long\n" );
+            return false;
+        }
+        if ( pathname[ len ] == '/' ) {
+            component = 0;
+        } else if ( ++component > MAX_FILE_NAME_LEN - 1 ) {
+            printk( "%s: file name longer than %d characters\n", pathname, MAX_FILE_NAME_LEN - 1 );
+            return false;
+        }
+    }
+    return true;
 }
 
 // search file pathname, return inode if found, otherwise return -1
@@ -314,12 +341,14 @@ static int search_file( const char* pathname, PPATH_SEARCH_RECORD searched_recor
 // return fd number (success)
 // return -1 (fail)
 int32_t sys_open( const char* pathname, uint8_t flags ) {
+    if ( !path_ok( pathname ) || ( flags & ~( O_WRONLY | O_RDWR | O_CREAT ) ) ) {
+        return -1;
+    }
     // can't open dir
     if ( pathname[ strlen( pathname ) - 1 ] == '/' ) {
         printk( "can`t open a directory %s\n", pathname );
         return -1;
     }
-    ASSERT( flags <= 7 );
     int32_t fd = -1;  // default cannot find
 
     PATH_SEARCH_RECORD searched_record;
@@ -358,7 +387,6 @@ int32_t sys_open( const char* pathname, uint8_t flags ) {
     }
     switch ( flags & O_CREAT ) {
     case O_CREAT:
-        printk( "creating file\n" );
         fd = file_create( searched_record.parent_dir, ( strrchr( pathname, '/' ) + 1 ), flags );
         dir_close( searched_record.parent_dir );
         break;
@@ -373,20 +401,25 @@ int32_t sys_open( const char* pathname, uint8_t flags ) {
     return fd;
 }
 
-// convert local fd to global file table index
-static uint32_t fd_local2global( uint32_t local_fd ) {
-    struct task_struct* cur = running_thread();
-    int32_t global_fd = cur->fd_table[ local_fd ];
-    ASSERT( global_fd >= 0 && global_fd < MAX_FILE_OPEN );
-    return ( uint32_t )global_fd;
+// convert a process's fd (> 2) to its global file table index,
+// return -1 if the fd isn't open
+static int32_t fd_local2global( int32_t local_fd ) {
+    if ( local_fd < 3 || local_fd >= MAX_FILES_OPEN_PER_PROC ) {
+        return -1;
+    }
+    int32_t global_fd = running_thread()->fd_table[ local_fd ];
+    if ( global_fd < 0 || global_fd >= MAX_FILE_OPEN || file_table[ global_fd ].fd_inode == NULL ) {
+        return -1;
+    }
+    return global_fd;
 }
 
 // close fd file
 // return -1 if fail, 0 if success
 int32_t sys_close( int32_t fd ) {
     int32_t ret = -1;  // default fail
-    if ( fd > 2 ) {
-        uint32_t _fd = fd_local2global( fd );
+    int32_t _fd = fd_local2global( fd );
+    if ( _fd != -1 ) {
         ret = file_close( &file_table[ _fd ] );
         running_thread()->fd_table[ fd ] = -1;  // make fd slot
     }
@@ -398,21 +431,17 @@ int32_t sys_close( int32_t fd ) {
     return -1 if fail
     */
 int32_t sys_write( int32_t fd, const void* buf, uint32_t count ) {
-    if ( fd < 0 ) {
-        printk( "sys_write: fd error\n" );
-        return -1;
-    }
-    if ( fd == FD_STDOUT ) {
-        char tmp_buf[ 1024 ] = {0};
-        memcpy( tmp_buf, buf, count );
-        console_put_str( tmp_buf );
+    if ( fd == FD_STDOUT || fd == FD_STDERR ) {
+        console_put_bytes( buf, count );
         return count;
     }
-    uint32_t _fd = fd_local2global( fd );
+    int32_t _fd = fd_local2global( fd );
+    if ( _fd == -1 ) {
+        return -1;
+    }
     PFILE wr_file = &file_table[ _fd ];
     if ( wr_file->fd_flag & O_WRONLY || wr_file->fd_flag & O_RDWR ) {
-        uint32_t bytes_written = file_write( wr_file, buf, count );
-        return bytes_written;
+        return file_write( wr_file, buf, count );
     } else {
         console_put_str( "sys_write: not allowed to write file without flag O_RDWR or O_WRONLY\n" );
         return -1;
@@ -421,9 +450,7 @@ int32_t sys_write( int32_t fd, const void* buf, uint32_t count ) {
 
 // read count bytes from fd file to buf.
 int32_t sys_read( int32_t fd, void* buf, uint32_t count ) {
-    ASSERT( buf != NULL );
-    if ( fd < 0 || fd == FD_STDOUT || fd == FD_STDERR ) {
-        printk( "sys_read: fd error.\n" );
+    if ( buf == NULL || fd < 0 || fd == FD_STDOUT || fd == FD_STDERR ) {
         return -1;
     } else if ( fd == FD_STDIN ) {
         char* buffer = buf;
@@ -435,7 +462,10 @@ int32_t sys_read( int32_t fd, void* buf, uint32_t count ) {
         }
         return ( bytes_read == 0 ? -1 : ( int32_t )bytes_read );
     } else {
-        uint32_t _fd = fd_local2global( fd );
+        int32_t _fd = fd_local2global( fd );
+        if ( _fd == -1 ) {
+            return -1;
+        }
         return file_read( &file_table[ _fd ], buf, count );
     }
 }
@@ -446,7 +476,10 @@ void sys_putchar(char target_char) {
 
 // get fd file size
 int32_t sys_getsize( int32_t fd ) {
-    uint32_t _fd = fd_local2global( fd );
+    int32_t _fd = fd_local2global( fd );
+    if ( _fd == -1 ) {
+        return -1;
+    }
     PFILE pf = &file_table[ _fd ];
     int32_t size = ( int32_t )pf->fd_inode->i_size;
     return size;
@@ -454,12 +487,10 @@ int32_t sys_getsize( int32_t fd ) {
 
 // reset offset pointer of fd
 int32_t sys_lseek( int32_t fd, int32_t offset, uint8_t whence ) {
-    if ( fd < 0 ) {
-        printk( "sys_lseek: fd error\n" );
+    int32_t _fd = fd_local2global( fd );
+    if ( _fd == -1 || whence < SEEK_SET || whence > SEEK_END ) {
         return -1;
     }
-    ASSERT( whence > 0 && whence < 4 );
-    uint32_t _fd = fd_local2global( fd );
     PFILE pf = &file_table[ _fd ];
     int32_t new_pos = 0;
     int32_t file_size = ( int32_t )pf->fd_inode->i_size;  // get file size
@@ -478,7 +509,7 @@ int32_t sys_lseek( int32_t fd, int32_t offset, uint8_t whence ) {
     case SEEK_END:  // offset is negative
         new_pos = file_size + offset;
     }
-    if ( new_pos < 0 || new_pos > ( file_size - 1 ) ) {  // new position must in file
+    if ( new_pos < 0 || new_pos > file_size ) {  // anywhere in the file, or at its end
         return -1;
     }
     pf->fd_pos = new_pos;
@@ -487,13 +518,19 @@ int32_t sys_lseek( int32_t fd, int32_t offset, uint8_t whence ) {
 
 // delete file(except dir), return 0 if success, otherwise return -1
 int32_t sys_unlink( const char* pathname ) {
-    ASSERT( strlen( pathname ) < MAX_PATH_LEN );
+    if ( !path_ok( pathname ) ) {
+        return -1;
+    }
 
     // find file first
     PATH_SEARCH_RECORD searched_record;
     memset( &searched_record, 0, sizeof( PATH_SEARCH_RECORD ) );
     int inode_no = search_file( pathname, &searched_record );
-    ASSERT( inode_no != 0 );
+    if ( inode_no == 0 ) {      // "/", "/.", "/.." and the like
+        printk( "cannot unlink the root directory\n" );
+        dir_close( searched_record.parent_dir );
+        return -1;
+    }
     if ( inode_no == -1 ) {
         printk( "file %s not found!\n", pathname );
         dir_close( searched_record.parent_dir );
@@ -521,7 +558,7 @@ int32_t sys_unlink( const char* pathname ) {
     ASSERT( file_idx == MAX_FILE_OPEN );
 
     // buffer, provide up to 2 sectors size
-    void* io_buf = sys_malloc( SECTOR_SIZE + SECTOR_SIZE );
+    void* io_buf = kmalloc( SECTOR_SIZE + SECTOR_SIZE );
     if ( io_buf == NULL ) {
         dir_close( searched_record.parent_dir );
         printk( "sys_unlink: malloc for io_buf failed\n" );
@@ -531,17 +568,20 @@ int32_t sys_unlink( const char* pathname ) {
     PDIR parent_dir = searched_record.parent_dir;
     delete_dir_entry( cur_part, parent_dir, inode_no, io_buf );
     inode_release( cur_part, inode_no );
-    sys_free( io_buf );
+    kfree( io_buf );
     dir_close( searched_record.parent_dir );
     return 0;  // success
 }
 
 // create directory, return 0 if success, otherwise return -1
 int32_t sys_mkdir( const char* pathname ) {
+    if ( !path_ok( pathname ) ) {
+        return -1;
+    }
     uint8_t rollback_step = 0;  // roll back state
-    void* io_buf = sys_malloc( SECTOR_SIZE * 2 );
+    void* io_buf = kmalloc( SECTOR_SIZE * 2 );
     if ( io_buf == NULL ) {
-        printk( "sys_mkdir: sys_malloc for io_buf failed\n" );
+        printk( "sys_mkdir: kmalloc for io_buf failed\n" );
         return -1;
     }
 
@@ -633,7 +673,7 @@ int32_t sys_mkdir( const char* pathname ) {
     // sync inode bitmap to the disk
     bitmap_sync( cur_part, inode_no, INODE_BITMAP );
 
-    sys_free( io_buf );
+    kfree( io_buf );
 
     // close parent dir
     dir_close( searched_record.parent_dir );
@@ -649,7 +689,7 @@ rollback:
         dir_close( searched_record.parent_dir );
         break;
     }
-    sys_free( io_buf );
+    kfree( io_buf );
     return -1;
 }
 
@@ -657,9 +697,11 @@ rollback:
 // return dir pointer if success
 // return NULL if fail
 PDIR sys_opendir( const char* name ) {
-    ASSERT( strlen( name ) < MAX_PATH_LEN );
+    if ( !path_ok( name ) ) {
+        return NULL;
+    }
     // judge the root dir
-    if ( name[ 0 ] == '/' && ( name[ 1 ] == 0 || name[ 0 ] == '.' ) ) {
+    if ( name[ 1 ] == 0 || ( name[ 1 ] == '.' && name[ 2 ] == 0 ) ) {
         return &root_dir;
     }
 
@@ -695,8 +737,10 @@ int32_t sys_closedir( PDIR dir ) {
 
 // read one of the dir_entry of dir
 // return NULL if fail
-struct _DIR_ENTRY* sys_readdir( PDIR dir ) {
-    ASSERT( dir != NULL );
+struct _dir_entry* sys_readdir( PDIR dir ) {
+    if ( dir == NULL ) {
+        return NULL;
+    }
     return dir_read( dir );
 }
 
@@ -708,19 +752,23 @@ void sys_rewinddir( PDIR dir ) {
 // remove empty dir
 // return 0 if success, otherwise return -1 if fail
 int32_t sys_rmdir( const char* pathname ) {
+    if ( !path_ok( pathname ) ) {
+        return -1;
+    }
     // check exist
     PATH_SEARCH_RECORD searched_record;
     memset( &searched_record, 0, sizeof( PATH_SEARCH_RECORD ) );
     int inode_no = search_file( pathname, &searched_record );
-    ASSERT( inode_no != 0 );
     int retval = -1;  // default fail
-    if ( inode_no == -1 ) {
+    if ( inode_no == 0 ) {
+        printk( "cannot remove the root directory\n" );
+    } else if ( inode_no == -1 ) {
         printk( "In %s, sub path %s not exist\n", pathname, searched_record.searched_path );
     } else {
         if ( searched_record.file_type == FT_REGULAR ) {
             printk( "%s is a regular file!\n", pathname );
         } else {
-            struct dir* dir = dir_open( cur_part, inode_no );
+            PDIR dir = dir_open( cur_part, inode_no );
             if ( !dir_is_empty( dir ) ) {
                 printk( "dir %s is not empty, cannot delete a nonempty directory!\n", pathname );
             } else {
@@ -802,10 +850,7 @@ char* sys_getcwd( char* buf, uint32_t size ) {
     // TODO : size check and buf zero check
     // if buf is NULL, system should alloc path buffer memory and return addresss
 
-    // check buffer
-    ASSERT( buf != NULL );
-    void* io_buf = sys_malloc( SECTOR_SIZE );
-    if ( io_buf == NULL ) {
+    if ( buf == NULL || size == 0 ) {
         return NULL;
     }
 
@@ -822,6 +867,11 @@ char* sys_getcwd( char* buf, uint32_t size ) {
         return buf;
     }
 
+    void* io_buf = kmalloc( SECTOR_SIZE );
+    if ( io_buf == NULL ) {
+        return NULL;
+    }
+
     memset( buf, 0, size );
     char full_path_reverse[ MAX_PATH_LEN ] = {0};  // buffer
 
@@ -830,12 +880,15 @@ char* sys_getcwd( char* buf, uint32_t size ) {
     while ( ( child_inode_number ) ) {
         parent_inode_nr = get_parent_dir_inode_nr( child_inode_number, io_buf );
         if ( get_child_dir_name( parent_inode_nr, child_inode_number, full_path_reverse, io_buf ) == -1 ) {
-            sys_free( io_buf );
+            kfree( io_buf );
             return NULL;
         }
         child_inode_number = parent_inode_nr;
     }
-    ASSERT( strlen( full_path_reverse ) <= size );
+    if ( strlen( full_path_reverse ) >= size ) {     // doesn't fit, with the NUL
+        kfree( io_buf );
+        return NULL;
+    }
 
     // we should reverse the full_path_reverse.
     // in full_path_reverse, child dir is in font of parent dir
@@ -845,13 +898,16 @@ char* sys_getcwd( char* buf, uint32_t size ) {
         strcpy( buf + len, last_slash );
         *last_slash = 0;
     }
-    sys_free( io_buf );
+    kfree( io_buf );
     return buf;
 }
 
 // change current dir to path
 int32_t sys_chdir( const char* path ) {
     int32_t ret = -1;
+    if ( !path_ok( path ) ) {
+        return -1;
+    }
     PATH_SEARCH_RECORD searched_record;
     memset( &searched_record, 0, sizeof( PATH_SEARCH_RECORD ) );
     int inode_no = search_file( path, &searched_record );
@@ -871,6 +927,9 @@ int32_t sys_chdir( const char* path ) {
 
 // store file stat to buf
 int32_t sys_stat( const char* path, PSTAT buf ) {
+    if ( !path_ok( path ) || buf == NULL ) {
+        return -1;
+    }
     // root dir
     if ( !strcmp( path, "/" ) || !strcmp( path, "/." ) || !strcmp( path, "/.." ) ) {
         buf->st_filetype = FT_DIRECTORY;
@@ -902,7 +961,7 @@ void filesys_init( void ) {
     uint8_t channel_no = 0, dev_no, part_idx = 0;
 
     // suprt block buffer
-    PSUPER_BLOCK sb_buf = ( PSUPER_BLOCK )sys_malloc( SECTOR_SIZE );
+    PSUPER_BLOCK sb_buf = ( PSUPER_BLOCK )kmalloc( SECTOR_SIZE );
 
     if ( sb_buf == NULL ) {
         PANIC( "alloc memory failed!" );
@@ -917,6 +976,7 @@ void filesys_init( void ) {
             }
             PDISK hd = &channels[ channel_no ].devices[ dev_no ];
             PPARTITION part = hd->prim_parts;
+            part_idx = 0;
             while ( part_idx < 12 ) {   // 4 primary + 8 logic partition
                 if ( part_idx == 4 ) {  // logic parts
                     part = hd->logic_parts;
@@ -944,7 +1004,7 @@ void filesys_init( void ) {
         }
         channel_no++;  // next channel
     }
-    sys_free( sb_buf );
+    kfree( sb_buf );
 
     char default_part[ 8 ] = "sdb1";  // default partition name to mount
 
