@@ -137,9 +137,10 @@ static void partition_format( PPARTITION part ) {
     // (set bit from last bitmap to sector end as 1)
     memset( &buf[ block_bitmap_last_byte ], 0xff, last_size );
 
-    // 2 reset bits in last byte as 0
+    // 2 reset the valid bits in last byte (bits 0 .. last_bit - 1) as 0;
+    // bit last_bit would be the block just past the partition
     uint8_t bit_idx = 0;
-    while ( bit_idx <= block_bitmap_last_bit ) {
+    while ( bit_idx < block_bitmap_last_bit ) {
         buf[ block_bitmap_last_byte ] &= ~( 1 << bit_idx++ );
     }
     ide_write( hd, sb.block_bitmap_lba, buf, sb.block_bitmap_sectors );

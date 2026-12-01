@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Read, write and check a MayOS filesystem image from the host.
 
+  mayfs.py IMAGE mkfs --sectors N   new disk: MBR with one partition, formatted
   mayfs.py IMAGE ls [PATH]
   mayfs.py IMAGE get PATH [OUT]
   mayfs.py IMAGE put SRC PATH      create or replace a regular file
-  mayfs.py IMAGE mkdir PATH
+  mayfs.py IMAGE install SRCDIR [DEST]   copy a host directory tree (default /)
+  mayfs.py IMAGE mkdir [-p] PATH
   mayfs.py IMAGE rm PATH           regular file or empty directory
   mayfs.py IMAGE check             consistency check, exits 1 on errors
 
@@ -18,11 +20,15 @@ data_start_lba + i; inode bitmap bit i is inode i.
 """
 
 import argparse
+import os
 import struct
 import sys
 
 SECTOR = 512
 FS_MAGIC = 0x19590318
+MAX_FILES = 4096           # inodes per partition (MAX_FILES_PER_PART)
+BITS_PER_SECTOR = SECTOR * 8
+PART_START = 2048          # first sector of the partition mkfs creates
 INODE_SIZE = 76
 # i_number, i_size, i_open_cnts, write_deny, i_sectors[13], inode_tag (2 pointers)
 INODE_FMT = "<4I13I2I"
@@ -48,6 +54,63 @@ class Inode:
         self.no = no
         self.size = size
         self.sectors = list(sectors)
+
+
+def div_round_up(a, b):
+    return (a + b - 1) // b
+
+
+def mkfs(path, total_sectors):
+    """Create a disk with one primary partition and format it with the same
+    layout as partition_format() in src/fs/fs.c."""
+    part_start, part_cnt = PART_START, total_sectors - PART_START
+    if part_cnt < 2048:
+        raise FsError("disk too small")
+    with open(path, "wb") as f:
+        f.truncate(total_sectors * SECTOR)
+
+        mbr = bytearray(SECTOR)
+        mbr[446:462] = struct.pack("<8B2I", 0, 0, 0, 0, 0x83, 0, 0, 0, part_start, part_cnt)
+        mbr[510:512] = b"\x55\xaa"
+        f.seek(0)
+        f.write(mbr)
+
+        inode_bitmap_secs = div_round_up(MAX_FILES, BITS_PER_SECTOR)
+        inode_table_secs = div_round_up(INODE_SIZE * MAX_FILES, SECTOR)
+        free_secs = part_cnt - (2 + inode_bitmap_secs + inode_table_secs)
+        bb_secs = div_round_up(free_secs, BITS_PER_SECTOR)
+        nblocks = free_secs - bb_secs          # usable data blocks
+        bb_secs = div_round_up(nblocks, BITS_PER_SECTOR)
+
+        bb_lba = part_start + 2                # 0: boot sector, 1: super block
+        ib_lba = bb_lba + bb_secs
+        it_lba = ib_lba + inode_bitmap_secs
+        data_lba = it_lba + inode_table_secs
+        sb = struct.pack("<13I", FS_MAGIC, part_cnt, MAX_FILES, part_start,
+                         bb_lba, bb_secs, ib_lba, inode_bitmap_secs,
+                         it_lba, inode_table_secs, data_lba, 0, DIRENT_SIZE)
+        f.seek((part_start + 1) * SECTOR)
+        f.write(sb + bytes(SECTOR - len(sb)))
+
+        # block 0 holds the root directory; bits past the last block are "used"
+        bb = bytearray(bb_secs * SECTOR)
+        for i in [0] + list(range(nblocks, bb_secs * BITS_PER_SECTOR)):
+            bb[i // 8] |= 1 << (i % 8)
+        f.seek(bb_lba * SECTOR)
+        f.write(bb)
+
+        ib = bytearray(inode_bitmap_secs * SECTOR)
+        ib[0] = 1                              # inode 0: root directory
+        f.seek(ib_lba * SECTOR)
+        f.write(ib)
+
+        root = struct.pack(INODE_FMT, 0, 2 * DIRENT_SIZE, 0, 0, data_lba, *([0] * 12), 0, 0)
+        f.seek(it_lba * SECTOR)
+        f.write(root)
+
+        f.seek(data_lba * SECTOR)
+        f.write(struct.pack(DIRENT_FMT, b".", 0, FT_DIRECTORY)
+                + struct.pack(DIRENT_FMT, b"..", 0, FT_DIRECTORY))
 
 
 class Fs:
@@ -300,7 +363,18 @@ class Fs:
         self.write_inode(inode)
         self.add_entry(parent, name, inode.no, FT_REGULAR)
 
-    def mkdir(self, path):
+    def mkdir(self, path, parents=False):
+        if parents:
+            parts = [p for p in path.split("/") if p]
+            for i in range(1, len(parts) + 1):
+                sub = "/" + "/".join(parts[:i])
+                found = self.lookup(self.read_inode(self.resolve(
+                    "/" + "/".join(parts[:i - 1]))[0]), parts[i - 1])
+                if found is None:
+                    self.mkdir(sub)
+                elif found[1] != FT_DIRECTORY:
+                    raise FsError(f"{sub}: exists and is not a directory")
+            return
         parent, name = self.split_parent(path)
         if self.lookup(parent, name) is not None:
             raise FsError(f"{path}: already exists")
@@ -312,6 +386,20 @@ class Fs:
                    + bytes(SECTOR - 2 * DIRENT_SIZE))
         self.write_inode(inode)
         self.add_entry(parent, name, inode.no, FT_DIRECTORY)
+
+    def install(self, src_dir, dest="/"):
+        """Copy the host directory tree src_dir to dest, creating directories
+        and replacing files."""
+        dest = "/" + dest.strip("/")
+        for dirpath, dirnames, filenames in os.walk(src_dir):
+            dirnames.sort()
+            rel = os.path.relpath(dirpath, src_dir)
+            target = dest if rel == "." else (dest.rstrip("/") + "/" + rel.replace(os.sep, "/"))
+            if target != "/":
+                self.mkdir(target, parents=True)
+            for name in sorted(filenames):
+                with open(os.path.join(dirpath, name), "rb") as f:
+                    self.put(f.read(), target.rstrip("/") + "/" + name)
 
     def rm(self, path):
         parent, name = self.split_parent(path)
@@ -407,6 +495,7 @@ def main():
     p.add_argument("image")
     p.add_argument("--part", type=int, default=1, help="primary partition number (default 1)")
     sub = p.add_subparsers(dest="cmd", required=True)
+    sub.add_parser("mkfs").add_argument("--sectors", type=int, required=True)
     sub.add_parser("ls").add_argument("path", nargs="?", default="/")
     g = sub.add_parser("get")
     g.add_argument("path")
@@ -414,12 +503,20 @@ def main():
     pu = sub.add_parser("put")
     pu.add_argument("src")
     pu.add_argument("path")
-    sub.add_parser("mkdir").add_argument("path")
+    md = sub.add_parser("mkdir")
+    md.add_argument("-p", dest="parents", action="store_true")
+    md.add_argument("path")
+    ins = sub.add_parser("install")
+    ins.add_argument("src")
+    ins.add_argument("dest", nargs="?", default="/")
     sub.add_parser("rm").add_argument("path")
     sub.add_parser("check")
     args = p.parse_args()
 
     try:
+        if args.cmd == "mkfs":
+            mkfs(args.image, args.sectors)
+            return 0
         fs = Fs(args.image, args.part)
         if args.cmd == "ls":
             for name, ino, ftype, size in fs.ls(args.path):
@@ -436,7 +533,9 @@ def main():
             with open(args.src, "rb") as f:
                 fs.put(f.read(), args.path)
         elif args.cmd == "mkdir":
-            fs.mkdir(args.path)
+            fs.mkdir(args.path, args.parents)
+        elif args.cmd == "install":
+            fs.install(args.src, args.dest)
         elif args.cmd == "rm":
             fs.rm(args.path)
         elif args.cmd == "check":
@@ -448,7 +547,7 @@ def main():
             print(f"{ninodes} inodes, {nblocks} blocks in use, "
                   f"{len(errors)} errors, {len(warnings)} warnings")
             return 1 if errors else 0
-        if args.cmd in ("put", "mkdir", "rm"):
+        if args.cmd in ("put", "mkdir", "install", "rm"):
             fs.flush()
     except FsError as e:
         print(f"mayfs: {e}", file=sys.stderr)

@@ -33,20 +33,21 @@ Other targets:
 * `make reset-fs`: throw away changes made to the filesystem disk
 * `make clean`: remove `build/`
 
-`make test` boots a fresh copy of the filesystem disk, runs a few shell commands and
+`make test` boots a newly made filesystem disk, runs a few shell commands and
 `/bin/systest` (`src/user/systest`, which exercises the syscalls), then checks the disk
 with `tools/mayfs.py check`.
 
-Disk layout:
+Both disks are built from source:
 
-* `build/hd.img` (sda) is generated: MBR at sector 0, loader at sector 2, kernel at sector 9.
-* `build/hd80M.img` (sdb) is copied from the committed `hd80M.img` on first use, so running
-  the OS never modifies the committed image. `sdb1` is mounted as `/`. Every user program is
-  installed to `/bin` on each build.
+* `build/boot.img` (sda, 1 MB): MBR at sector 0, loader at sector 2, kernel at sector 9.
+* `build/fs.img` (sdb, 16 MB): one partition, `sdb1`, mounted as `/`. It is created on the
+  first build (`tools/mayfs.py mkfs`) and kept between runs, so files made in the OS
+  survive. Every build copies in `rootfs/` and the user programs (stripped, to `/bin`).
+  `make reset-fs` starts over with a new disk.
 
-`tools/mayfs.py` reads and writes the filesystem from the host (`ls`, `get`, `put`, `mkdir`,
-`rm`, `check`), e.g. `python3 tools/mayfs.py build/hd80M.img ls /bin`. Don't use it on an
-image that QEMU has open.
+`tools/mayfs.py` reads and writes the filesystem from the host (`mkfs`, `ls`, `get`, `put`,
+`install`, `mkdir`, `rm`, `check`), e.g. `python3 tools/mayfs.py build/fs.img ls /bin`.
+Don't use it on an image that QEMU has open.
 
 `tools/qemu_shell.py` drives the shell through the QEMU monitor and checks the output;
 run it with `-h` to write your own scenarios.
