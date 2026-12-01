@@ -48,9 +48,10 @@ void release_prog_resource(struct task_struct* release_thread) {
         pde_idx++;
     }
 
-    /* Collect the virtual memory pool's physical memory. */
-    uint32_t bitmap_pg_cnt =
-        (release_thread->userprog_vaddr.vaddr_bitmap.bitmap_bytes_len) / PG_SIZE;
+    /* Collect the virtual memory pool's physical memory. Round up, like
+     * create_user_vaddr_bitmap does when it allocates the bitmap. */
+    uint32_t bitmap_pg_cnt = DIV_ROUND_UP(
+        release_thread->userprog_vaddr.vaddr_bitmap.bitmap_bytes_len, PG_SIZE);
     uint8_t* user_vaddr_pool_bitmap =
         release_thread->userprog_vaddr.vaddr_bitmap.bits;
     mfree_page(PF_KERNEL, user_vaddr_pool_bitmap, bitmap_pg_cnt);

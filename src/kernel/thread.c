@@ -174,9 +174,15 @@ struct task_struct* thread_start(char* name, int prio,
     return thread;
 }
 
-/* Collect thread_over's pcb and page table. Remove it from schedule list. */
+/* Collect thread_over's pcb and page table. Remove it from schedule list.
+ *
+ * The PCB page is also the thread's kernel stack, so it can only be freed by
+ * another thread (sys_wait reaping a child). The main thread is the one
+ * exception: its PCB isn't from the kernel pool and is never freed.
+ */
 void thread_exit(struct task_struct* thread_over, bool need_schedule) {
-    close_intr();
+    INTR_STATUS old_status = close_intr();
+    ASSERT(thread_over == main_thread || thread_over != running_thread());
     thread_over->status = TASK_DIED;
 
     /* If thread_over is not current thread, it maybe in the ready list. */
@@ -184,13 +190,17 @@ void thread_exit(struct task_struct* thread_over, bool need_schedule) {
         list_remove(&thread_over->general_tag);
     }
 
-    /* Collect page table if it is process. */
-    if (thread_over->pgdir) {
-        mfree_page(PF_KERNEL, thread_over->pgdir, 1);
-    }
-
     /* Remove from all_thread_list. */
     list_remove(&thread_over->all_list_tag);
+
+    /* Read what we need before the PCB page goes away. */
+    pid_t pid = thread_over->pid;
+    uint32_t* pgdir = thread_over->pgdir;
+
+    /* Collect page table if it is process. */
+    if (pgdir) {
+        mfree_page(PF_KERNEL, pgdir, 1);
+    }
 
     /* Collect PCB's page. */
     if (thread_over != main_thread) {
@@ -198,12 +208,13 @@ void thread_exit(struct task_struct* thread_over, bool need_schedule) {
     }
 
     /* Return pid */
-    release_pid(thread_over->pid);
+    release_pid(pid);
 
     if (need_schedule) {
         schedule();
         PANIC("thread_exit: should not be here\n");
     }
+    set_intr_status(old_status);
 }
 
 volatile void make_main_thread(void) {

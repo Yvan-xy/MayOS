@@ -4,6 +4,16 @@ global __start
 
 __start:
     mov esp, 0xc009f000     ; This points the stack to our new stack area
+
+    ; .bss isn't part of kernel.bin: zero it before any C code runs.
+    extern __bss_start, __bss_end
+    mov edi, __bss_start
+    mov ecx, __bss_end
+    sub ecx, edi
+    xor eax, eax
+    cld
+    rep stosb
+
     jmp stublet
 
 

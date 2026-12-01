@@ -56,8 +56,8 @@ static void mem_pool_init(uint32_t all_memory) {
     uint32_t all_free_pages = free_mem / PG_SIZE;
 
     /* Get kernel and user page numbers */
-    uint16_t kernel_free_pages = all_free_pages / 2;
-    uint16_t user_free_pages = all_free_pages - kernel_free_pages;
+    uint32_t kernel_free_pages = all_free_pages / 2;
+    uint32_t user_free_pages = all_free_pages - kernel_free_pages;
 
     /* Get kernel and user bitmap length, 1 bit record 1 page */
     uint32_t kbm_length = kernel_free_pages / 8;
@@ -207,34 +207,36 @@ static void* palloc(struct pool* m_pool) {
     return (void*) page_phyaddr;
 }
 
-static void page_table_add(void* _vaddr, void* _page_phyaddr) {
+/* Map vaddr to page_phyaddr in the current page directory, creating the page
+ * table if needed. Returns false if no page for the page table was left. */
+static bool page_table_add(void* _vaddr, void* _page_phyaddr) {
     uint32_t vaddr = (uint32_t)_vaddr;
     uint32_t page_phyaddr = (uint32_t)_page_phyaddr;
     uint32_t* pte = pte_ptr(vaddr);
     uint32_t* pde = pde_ptr(vaddr);
 
-    if (*pde & 0x00000001) {    // check if pde exist
-        ASSERT(!(*pte & 0x00000001));
-
-        /* The PTE should not exist. */
-        if (!(*pte & 0x00000001)) {
-            *pte = (page_phyaddr | PG_US_U | PG_RW_W | PG_P_1);
-        } else {
-            PANIC("PTE repeat!");
-            *pte = (page_phyaddr | PG_US_U | PG_RW_W | PG_P_1);
+    if (!(*pde & PG_P_1)) {    // create PDE if not exist
+        /* Page tables always come from the kernel pool, whatever pool the
+         * caller allocates from, so its lock is needed here. */
+        lock_acquire(&kernel_pool.lock);
+        uint32_t pde_phyaddr = (uint32_t)palloc(&kernel_pool);
+        lock_release(&kernel_pool.lock);
+        if (pde_phyaddr == 0) {
+            return false;
         }
-    } else {    // create PDE if not exist
-        uint32_t pde_phyaddr = palloc(&kernel_pool);
-        ASSERT(pde_phyaddr != NULL);
 
         *pde = (pde_phyaddr | PG_US_U | PG_RW_W | PG_P_1);
 
-        /* Clear the physical memory of the page table */
-        memset((void*)((int)pte & 0xfffff000), 0, PG_SIZE);
-
-        ASSERT(!(*pte & 0x00000001));
-        *pte = (page_phyaddr | PG_US_U | PG_RW_W | PG_P_1);
+        /* Clear the new page table through the recursive mapping */
+        memset((void*)((uint32_t)pte & 0xfffff000), 0, PG_SIZE);
     }
+
+    /* The PTE should not exist. */
+    if (*pte & PG_P_1) {
+        PANIC("page_table_add: PTE repeat!");
+    }
+    *pte = (page_phyaddr | PG_US_U | PG_RW_W | PG_P_1);
+    return true;
 }
 
 
@@ -243,6 +245,7 @@ static void page_table_add(void* _vaddr, void* _page_phyaddr) {
  *  1. vaddr_get() to get virtual address -- vaddr.
  *  2. palloc() to get the physical memorys -- page_phyaddr.
  *  3. page_table_add(vaddr, page_phyaddr) to map the virtual address and physical page address.
+ * If memory runs out half way, everything done so far is undone.
  */
 void* malloc_page(enum pool_flags pf, uint32_t pg_cnt) {
     ASSERT(pg_cnt > 0 && pg_cnt < 3840);
@@ -251,18 +254,26 @@ void* malloc_page(enum pool_flags pf, uint32_t pg_cnt) {
         return NULL;
     }
 
-    uint32_t vaddr = (uint32_t)vaddr_start, cnt = pg_cnt;
     struct pool* mem_pool = pf & PF_KERNEL ? &kernel_pool : &user_pool;
+    uint32_t mapped;
 
-    while(cnt-- > 0) {
+    for (mapped = 0; mapped < pg_cnt; mapped++) {
+        void* vaddr = (void*)((uint32_t)vaddr_start + mapped * PG_SIZE);
         void* page_phyaddr = palloc(mem_pool);  // Alloc physical page
-        if (page_phyaddr == NULL) {
-            /* If alloc failed, we need to roll back all physical page. */
-            // TODO: roll back
-            return NULL;
+        if (page_phyaddr != NULL && page_table_add(vaddr, page_phyaddr)) {
+            continue;
         }
-        page_table_add((void*)vaddr, page_phyaddr);
-        vaddr += PG_SIZE;
+
+        /* Out of memory: release this page, the pages mapped so far and the
+         * virtual addresses that were never mapped. */
+        if (page_phyaddr != NULL) {
+            pfree((uint32_t)page_phyaddr);
+        }
+        if (mapped > 0) {
+            mfree_page(pf, vaddr_start, mapped);
+        }
+        vaddr_remove(pf, vaddr, pg_cnt - mapped);
+        return NULL;
     }
     return vaddr_start;
 }
@@ -295,35 +306,37 @@ void* get_user_pages(uint32_t pg_cnt) {
     return vaddr;
 }
 
-/* Map the virtual to the physical address from the pool. */
+/* Map the page at vaddr (page aligned) to a new physical page from the pool,
+ * and zero it. */
 void* get_a_page(enum pool_flags pf, uint32_t vaddr) {
     /* Choose the memory pool according to the pool_flag. */
     struct pool* mem_pool = pf & PF_KERNEL ? &kernel_pool : &user_pool;
     lock_acquire(&mem_pool->lock);
 
-    /* Set the virtual bitmap to 1. */
     struct task_struct* cur_task = running_thread();
-    int32_t bit_idx = -1;
+    struct virtual_addr* va;
 
     if (cur_task->pgdir != NULL && pf == PF_USER) {     // User mode
-        bit_idx = (vaddr - cur_task->userprog_vaddr.vaddr_start) / PG_SIZE;
-        ASSERT(bit_idx > 0);
-        bitmap_set(&cur_task->userprog_vaddr.vaddr_bitmap, bit_idx, 1);
+        va = &cur_task->userprog_vaddr;
     } else if (cur_task->pgdir == NULL && pf == PF_KERNEL) {    // Kernel mode
-        bit_idx = (vaddr - kernel_vaddr.vaddr_start) / PG_SIZE;
-        ASSERT(bit_idx > 0);
-        bitmap_set(&kernel_vaddr.vaddr_bitmap, bit_idx, 1);
+        va = &kernel_vaddr;
     } else {
         PANIC("get_a_page: Not allow kernel alloc userspace or user alloc kernel space by get_a_page\n");
     }
+    ASSERT(vaddr >= va->vaddr_start && vaddr % PG_SIZE == 0);
 
     void* page_phyaddr = palloc(mem_pool);
-    if (page_phyaddr == NULL) {
+    if (page_phyaddr == NULL || !page_table_add((void*)vaddr, page_phyaddr)) {
+        if (page_phyaddr != NULL) {
+            pfree((uint32_t)page_phyaddr);
+        }
         lock_release(&mem_pool->lock);
         return NULL;
     }
 
-    page_table_add((void*)vaddr, page_phyaddr);
+    /* Set the virtual bitmap to 1. */
+    bitmap_set(&va->vaddr_bitmap, (vaddr - va->vaddr_start) / PG_SIZE, 1);
+    memset((void*)vaddr, 0, PG_SIZE);
     lock_release(&mem_pool->lock);
     return (void*)vaddr;
 }
@@ -346,25 +359,11 @@ arena* block2arena(mem_block* block) {
     return (struct arena*)((uint32_t)block & 0xfffff000);
 }
 
-void* sys_malloc(uint32_t size) {
-    enum pool_flags PF;
-    struct pool* mem_pool;
-    uint32_t pool_size;
-    mem_block_desc* descs;
-    struct task_struct* cur_thread = running_thread();
-
-    /* Get the corresponding memory pool */
-    if (cur_thread->pgdir == NULL) {
-        PF = PF_KERNEL;
-        pool_size = kernel_pool.pool_size;
-        mem_pool = &kernel_pool;
-        descs = k_block_descs;
-    } else {
-        PF = PF_USER;
-        pool_size = user_pool.pool_size;
-        mem_pool = &user_pool;
-        descs = cur_thread->u_block_desc;
-    }
+/* Allocate size bytes from the given pool: blocks of 16..1024 bytes come from
+ * arenas of the matching descriptor, larger sizes get whole pages. */
+static void* block_malloc(enum pool_flags PF, mem_block_desc* descs, uint32_t size) {
+    struct pool* mem_pool = PF == PF_KERNEL ? &kernel_pool : &user_pool;
+    uint32_t pool_size = mem_pool->pool_size;
 
     if (!(size > 0 && size < pool_size)) {
         return NULL;
@@ -435,6 +434,22 @@ void* sys_malloc(uint32_t size) {
     }
 }
 
+/* malloc for the calling thread: kernel threads get kernel memory, user
+ * processes get memory from their own heap. */
+void* sys_malloc(uint32_t size) {
+    struct task_struct* cur_thread = running_thread();
+    if (cur_thread->pgdir == NULL) {
+        return kmalloc(size);
+    }
+    return block_malloc(PF_USER, cur_thread->u_block_desc, size);
+}
+
+/* Kernel memory, mapped in every address space, whoever calls. Use it for
+ * anything shared between processes or that outlives the calling syscall. */
+void* kmalloc(uint32_t size) {
+    return block_malloc(PF_KERNEL, k_block_descs, size);
+}
+
 /* Clear the bitmap of the memory pool */
 void pfree(uint32_t pg_phy_addr) {
     struct pool* mem_pool;
@@ -453,7 +468,10 @@ void pfree(uint32_t pg_phy_addr) {
 void page_table_pte_remove(uint32_t vaddr) {
     uint32_t* pte = pte_ptr(vaddr);
     *pte &= ~PG_P_1;        // clear the pte's P bit
-    __asm__ __volatile__ ("invlpg %0" : : "m" (vaddr) : "memory");  // update tlb
+    /* invlpg takes the page as a memory operand: "(%0)" names the page at
+     * vaddr. The old `"m" (vaddr)` flushed the page holding the local
+     * variable instead, so freed pages stayed reachable through the TLB. */
+    __asm__ __volatile__ ("invlpg (%0)" : : "r" (vaddr) : "memory");  // update tlb
 }
 
 /* Clear the bitmap of the virtual memory pool */
@@ -543,29 +561,23 @@ void* get_a_page_without_opvaddrbitmap(enum pool_flags pf, uint32_t vaddr) {
     struct pool* mem_pool = pf & PF_KERNEL ? &kernel_pool : &user_pool;
     lock_acquire(&mem_pool->lock);
     void* page_phyaddr = palloc(mem_pool);
-    if (page_phyaddr == NULL) {
+    if (page_phyaddr == NULL || !page_table_add((void*)vaddr, page_phyaddr)) {
+        if (page_phyaddr != NULL) {
+            pfree((uint32_t)page_phyaddr);
+        }
         lock_release(&mem_pool->lock);
         return NULL;
     }
-    page_table_add((void*)vaddr, page_phyaddr);
     lock_release(&mem_pool->lock);
     return (void*)vaddr;
 }
 
-void sys_free(void* ptr) {
-    ASSERT(ptr != NULL);
-    if (ptr != NULL) {
-        enum pool_flags PF;
-        struct pool* mem_pool;
-
-        /* Judge is kernel or user */
-        if (running_thread()->pgdir == NULL) {
+/* Free a block from block_malloc(PF, ...). */
+static void block_free(enum pool_flags PF, void* ptr) {
+    {
+        struct pool* mem_pool = PF == PF_KERNEL ? &kernel_pool : &user_pool;
+        if (PF == PF_KERNEL) {
             ASSERT((uint32_t)ptr >= K_HEAP_START);
-            PF = PF_KERNEL;
-            mem_pool = &kernel_pool;
-        } else {
-            PF = PF_USER;
-            mem_pool = &user_pool;
         }
 
         lock_acquire(&mem_pool->lock);
@@ -595,4 +607,18 @@ void sys_free(void* ptr) {
         }
         lock_release(&mem_pool->lock);
     }
+}
+
+void sys_free(void* ptr) {
+    if (ptr == NULL) {  // like free(3): freeing NULL does nothing
+        return;
+    }
+    block_free(running_thread()->pgdir == NULL ? PF_KERNEL : PF_USER, ptr);
+}
+
+void kfree(void* ptr) {
+    if (ptr == NULL) {
+        return;
+    }
+    block_free(PF_KERNEL, ptr);
 }

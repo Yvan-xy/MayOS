@@ -2,7 +2,7 @@
 #define MAY_DEBUG_H
 
 void panic_spin(char* filename, int line,
-                const char* func, const char* condition);
+                const char* func, const char* condition) __attribute__((noreturn));
 
 #define PANIC(...)  panic_spin(__FILE__, __LINE__, __func__, __VA_ARGS__)
 

@@ -18,51 +18,30 @@ uint8_t bitmap_scan_test(bitmap* btmp, uint32_t bit_idx) {
 }
 
 /*
-    Apply continuous cnt bits
-    return index if success,
+    Find cnt consecutive zero bits, looking from bit start_bit onwards.
+    return the index of the first of them if success,
     return -1 if fail
 */
-int bitmap_scan(bitmap* btmp, uint32_t cnt, uint32_t skip_cnt) {
-    uint32_t idx_byte = skip_cnt;
-    while ( ( 0xff == btmp->bits[ idx_byte ] ) && ( idx_byte < btmp->bitmap_bytes_len ) ) {
-        // 0xff means this bytes is full, skip it
-        idx_byte++;
-    }
+int bitmap_scan(bitmap* btmp, uint32_t cnt, uint32_t start_bit) {
+    ASSERT(cnt > 0);
+    uint32_t total = btmp->bitmap_bytes_len * 8;
+    uint32_t run = 0;   // length of the current run of zero bits
+    uint32_t idx = start_bit;
 
-    ASSERT( idx_byte < btmp->bitmap_bytes_len );
-    if ( idx_byte == btmp->bitmap_bytes_len ) {  // no spare space
-        return -1;
-    }
-
-    int idx_bit = 0;
-    // compare each bit
-    while ( ( uint8_t )( BITMAP_MASK << idx_bit ) & btmp->bits[ idx_byte ] ) {
-        idx_bit++;
-    }
-
-    int bit_idx_start = idx_byte * 8 + idx_bit;  // slot bit index
-    if ( cnt == 1 ) {
-        return bit_idx_start;
-    }
-
-    uint32_t bit_left = ( btmp->bitmap_bytes_len * 8 - bit_idx_start );
-    uint32_t next_bit = bit_idx_start + 1;
-    uint32_t count = 1;  // slot bit which has been found
-
-    bit_idx_start = -1;
-    while ( bit_left-- > 0 ) {
-        if ( !( bitmap_scan_test( btmp, next_bit ) ) ) {  // next_bit is 0, search next
-            count++;
-        } else {
-            count = 0;
+    while (idx < total) {
+        // skip full bytes while not inside a run
+        if (run == 0 && idx % 8 == 0 && btmp->bits[idx / 8] == 0xff) {
+            idx += 8;
+            continue;
         }
-        if ( count == cnt ) {  // found cnt slot bits
-            bit_idx_start = next_bit - cnt + 1;
-            break;
+        if (bitmap_scan_test(btmp, idx)) {
+            run = 0;
+        } else if (++run == cnt) {
+            return idx - cnt + 1;
         }
-        next_bit++;
+        idx++;
     }
-    return bit_idx_start;
+    return -1;
 }
 
 void bitmap_set(bitmap* btmp, uint32_t bit_idx, int8_t value) {

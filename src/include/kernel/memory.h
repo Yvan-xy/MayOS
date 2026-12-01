@@ -86,5 +86,7 @@ void mfree_page(enum pool_flags pf, void* _vaddr, uint32_t pg_cnt);
 
 void* sys_malloc(uint32_t size);
 void sys_free(void* ptr);
+void* kmalloc(uint32_t size);
+void kfree(void* ptr);
 
 #endif

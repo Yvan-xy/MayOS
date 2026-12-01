@@ -25,7 +25,7 @@ SECTIONS {
         *(.data .data.*)
     }
 
-    /* Not part of kernel.bin: nothing zeroes it yet, see __bss_start/__bss_end. */
+    /* Not part of kernel.bin: start.s zeroes __bss_start..__bss_end. */
     .bss : {
         __bss_start = .;
         *(.bss .bss.* COMMON)
@@ -33,6 +33,9 @@ SECTIONS {
     }
 
     __kernel_end = .;
+
+    /* kernel/memory.c keeps the page allocator bitmaps at 0xc009a000. */
+    ASSERT(__kernel_end <= 0xc009a000, "kernel overlaps the memory bitmaps at 0xc009a000")
 
     /DISCARD/ : {
         *(.comment)

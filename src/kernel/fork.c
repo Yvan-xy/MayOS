@@ -40,13 +40,11 @@ int32_t copy_pcb_vaddrbitmap_stack0(struct task_struct* child_thread,
 
     child_thread->userprog_vaddr.vaddr_bitmap.bits = vaddr_btmp;
 
-    if (child_thread->pid == 4) {
+    /* The child keeps the parent's name (memcpy above), except init's child:
+     * init only forks to run the shell, which is a kernel function and never
+     * calls execv to get a name of its own. */
+    if (parent_thread->pid == 1) {
         strcpy(child_thread->name, "shell");
-    } else if (child_thread->parent_pid == 4) {
-        strcat(child_thread->name, "_fork");
-    } else {
-        printf("ppid: %d\n", child_thread->parent_pid);
-        PANIC("not handled here");
     }
 
     ASSERT(strlen(child_thread->name) < 16);
