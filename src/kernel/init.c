@@ -4,6 +4,7 @@
 #include <lib/exec.h>
 #include <lib/debug.h>
 #include <lib/printk.h>
+#include <dev/serial.h>
 #include <kernel/idt.h>
 #include <kernel/tss.h>
 #include <kernel/fork.h>
@@ -24,6 +25,7 @@ uint32_t sys_getpid(void) {
 }
 
 void init_all() {
+    serial_init();
     init_video();
     idt_install();
     mem_init();

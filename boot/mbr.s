@@ -77,6 +77,11 @@ rd_disk_m_16:
     mov al, 0x20
     out dx, al
 
+; The drive raises DRQ once per sector, so wait before every sector. Reading
+; the data port while DRQ is clear returns garbage (QEMU returns 0 and does not
+; advance), which silently corrupts everything after the first sector.
+.next_sector:
+    mov dx, 0x1f7
 .not_ready:
     nop
     in al, dx
@@ -84,11 +89,7 @@ rd_disk_m_16:
     cmp al, 0x08
     jnz .not_ready
 
-    mov ax, di
-    mov dx, 256
-    mul dx
-    mov cx, ax
-
+    mov cx, 256
     mov dx, 0x1f0
 
 .go_on_read:
@@ -96,6 +97,9 @@ rd_disk_m_16:
     mov [bx], ax
     add bx, 2
     loop .go_on_read
+
+    dec di
+    jnz .next_sector
     ret
 
 ; jmp $

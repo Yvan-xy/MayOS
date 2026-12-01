@@ -114,10 +114,13 @@ loader_start:
 
 
 ; =========================== Start Protection Mode ===========================
+; 0. disable interrupts: there is no IDT until the kernel installs one, and
+;    the IDE drive raises IRQ14 while the kernel is being read
 ; 1. open A20
 ; 2. load gdt
 ; 3. set cr0[0] = 1
-    
+    cli
+
     ; Open A20 
     in al, 0x92
     or al, 0000_0010b
@@ -270,6 +273,9 @@ rd_disk_m32:
     mov al,0x20
     out dx,al
 
+; wait for DRQ before every sector, see the comment in mbr.s
+.next_sector:
+    mov dx,0x1f7
 .not_ready:
     nop
     in al,dx
@@ -277,10 +283,7 @@ rd_disk_m32:
     cmp al,0x08
     jnz .not_ready
 
-    mov ax,di
-    mov dx, 256
-    mul dx
-    mov cx,ax
+    mov ecx,256
     mov dx,0x1f0
 
 .go_on_read:
@@ -288,7 +291,10 @@ rd_disk_m32:
     mov [ebx], ax
     add ebx,2
     loop .go_on_read
-    ret 
+
+    dec di
+    jnz .next_sector
+    ret
 
 
 

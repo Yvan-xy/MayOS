@@ -6,26 +6,38 @@ A toy kernel which comes with some user routines. (x86 based)
 
 ### Build requirements
 
-Platform: Linux
+Only Docker is needed. The toolchain (gcc, binutils, nasm, QEMU, Python) lives in
+the image described by `Dockerfile`, built for `linux/amd64` so it also works on
+Apple Silicon. `scripts/dev.sh` builds the image on first use and runs a command
+inside it with the repository mounted.
 
-* gnu make
-* nasm
-* gcc
-* binutils(ld, objcopy)
-* mkfs
-* bochs 2.6.7+
-
-### How to compile
+### How to build and run
 
 ```shell
 git clone https://github.com/Explainaur/MayOS.git
 cd MayOS
-mkdir bin
-cd MayOS/src
-make
-cd ..
-make run    # run with bochs
+scripts/dev.sh make          # build everything into build/
+scripts/dev.sh make run      # boot in QEMU, the VGA console is drawn in the terminal
+scripts/dev.sh make test     # boot headlessly and run a few shell commands
 ```
+
+In `make run`, quit QEMU with `Esc` then `2` (QEMU monitor) and type `quit`.
+Console output is also mirrored to COM1 and saved in `build/serial.log`.
+
+Other targets:
+
+* `make debug`: like `run`, but QEMU waits for gdb on port 1234 (`build/kernel.elf` has symbols)
+* `make reset-fs`: throw away changes made to the filesystem disk
+* `make clean`: remove `build/`
+
+Disk layout:
+
+* `build/hd.img` (sda) is generated: MBR at sector 0, loader at sector 2, kernel at sector 9.
+* `build/hd80M.img` (sdb) is copied from the committed `hd80M.img` on first use, so running
+  the OS never modifies the committed image. `sdb1` is mounted as `/`.
+
+`tools/qemu_shell.py` drives the shell through the QEMU monitor and checks the output;
+run it with `-h` to write your own scenarios.
 
 ### Syscalls list
 
@@ -61,15 +73,13 @@ typedef enum _SYSCALL_NR {
 
 ### How to write user program for MayOS
 
-The MayOS sdk's head file is in the `include/user` and `stdio.h string.h`. You can write your own program and link with the `libMay.a`. You can compile it by running `./compile.sh bin`.  
+The MayOS sdk's head file is in the `include/lib/user` and `stdio.h string.h`. Put a program in
+`src/user/<name>.c` or `src/user/<name>/<name>.c`; `make user` links it with `build/libMay.a`
+and writes the ELF file to `build/user/<name>`.
 
-For Example:
-```sh
-cd ./src/user
-./compile ./cat/cat
-```
+For example, `src/user/cat/cat.c` becomes `build/user/cat`.
 
-Then the `cat` ELF file will be compiled.
+There is no host tool yet to copy a built program into the filesystem image.
 
 
 ### License

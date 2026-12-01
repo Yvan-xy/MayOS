@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+"""Boot MayOS in QEMU without a display, type shell commands, check the output.
+
+The kernel mirrors its console to COM1, which QEMU connects to our stdout pipe.
+Keystrokes go through the QEMU monitor's sendkey command, so they reach the
+kernel through the real PS/2 keyboard driver.
+
+Steps are given in order on the command line:
+
+  -c CMD     type CMD at the shell prompt and wait for the next prompt
+  -e REGEX   the output of the previous -c (or the boot log, if no -c came
+             before it) must match REGEX (re.MULTILINE)
+  -n REGEX   ... must NOT match REGEX
+
+Example:
+  qemu_shell.py --qemu "qemu-system-i386 -M pc ..." -c pwd -e '^/$' -c ps -e init
+
+Exits non-zero if the kernel panics, hits a CPU exception, a step times out,
+or an expectation fails. --log saves the full console transcript.
+"""
+
+import argparse
+import os
+import re
+import select
+import shlex
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+BOOT_DONE = "Loader kernel success!"   # printed at the end of init_all()
+PROMPT_END = " >> "
+PROMPT_RE = re.compile(r"dyf@localhost:\S*$")
+FAILURE_MARKERS = [
+    "!!!!! error !!!!!",
+    "Exception. System Halted",
+    "!!!!! user assertion failed !!!!!",
+]
+
+SPECIAL_KEYS = {
+    " ": "spc", "\n": "ret", "/": "slash", ".": "dot", "-": "minus",
+    "_": "shift-minus", "=": "equal", "+": "shift-equal", ",": "comma",
+    ";": "semicolon", ":": "shift-semicolon", "'": "apostrophe",
+    "\"": "shift-apostrophe", "*": "shift-8", "|": "shift-backslash",
+    "\\": "backslash", "<": "shift-comma", ">": "shift-dot", "~": "shift-grave_accent",
+    "`": "grave_accent", "!": "shift-1", "@": "shift-2", "#": "shift-3",
+    "$": "shift-4", "%": "shift-5", "&": "shift-7", "(": "shift-9", ")": "shift-0",
+}
+
+
+def key_name(ch):
+    if "a" <= ch <= "z" or "0" <= ch <= "9":
+        return ch
+    if "A" <= ch <= "Z":
+        return "shift-" + ch.lower()
+    if ch in SPECIAL_KEYS:
+        return SPECIAL_KEYS[ch]
+    raise ValueError(f"no key mapping for {ch!r}")
+
+
+class Failure(Exception):
+    pass
+
+
+class Session:
+    def __init__(self, qemu_cmd, log_path, timeout):
+        self.timeout = timeout
+        self.tmpdir = tempfile.mkdtemp(prefix="mayos-")
+        mon_path = os.path.join(self.tmpdir, "monitor.sock")
+        cmd = shlex.split(qemu_cmd) + [
+            "-display", "none",
+            "-serial", "stdio",
+            "-monitor", f"unix:{mon_path},server=on,wait=off",
+        ]
+        self.proc = subprocess.Popen(
+            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT)
+        self.buf = ""
+        self.pos = 0
+        self.log = open(log_path, "w") if log_path else None
+        self.mon = self._connect_monitor(mon_path)
+
+    def _connect_monitor(self, path):
+        deadline = time.monotonic() + 10
+        while True:
+            try:
+                s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                s.connect(path)
+                s.setblocking(False)
+                return s
+            except OSError:
+                if time.monotonic() > deadline or self.proc.poll() is not None:
+                    raise Failure("could not connect to the QEMU monitor")
+                time.sleep(0.1)
+
+    def _drain_monitor(self):
+        try:
+            while self.mon.recv(4096):
+                pass
+        except BlockingIOError:
+            pass
+
+    def _pump(self, timeout):
+        """Read whatever console output arrives within `timeout` seconds."""
+        r, _, _ = select.select([self.proc.stdout], [], [], timeout)
+        if not r:
+            return
+        data = os.read(self.proc.stdout.fileno(), 65536)
+        if not data:
+            raise Failure("QEMU exited (triple fault or shutdown?)")
+        text = data.decode("latin-1").replace("\r", "")
+        self.buf += text
+        if self.log:
+            self.log.write(text)
+            self.log.flush()
+
+    def _check_failures(self):
+        for marker in FAILURE_MARKERS:
+            idx = self.buf.find(marker)
+            if idx >= 0:
+                # give the panic message a moment to finish printing
+                end = time.monotonic() + 1
+                while time.monotonic() < end:
+                    self._pump(0.1)
+                raise Failure("kernel reported a failure:\n" + self.buf[max(0, idx - 200):])
+
+    def wait_for(self, needle):
+        """Return the output between the current position and `needle`."""
+        deadline = time.monotonic() + self.timeout
+        while True:
+            self._check_failures()
+            idx = self.buf.find(needle, self.pos)
+            if idx >= 0:
+                out = self.buf[self.pos:idx]
+                self.pos = idx + len(needle)
+                return out
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Failure(f"timed out waiting for {needle!r}; last output:\n"
+                              + self.buf[-800:])
+            self._pump(min(remaining, 0.2))
+
+    def wait_for_boot(self):
+        """Wait until the kernel has finished initialising and shows a prompt.
+
+        The shell starts before init_all() is done and prints a prompt in the
+        middle of the boot log, so first wait for the end of initialisation.
+        """
+        out = self.wait_for(BOOT_DONE)
+        out += BOOT_DONE + self.wait_for(PROMPT_END)
+        return out
+
+    def type_line(self, line):
+        for ch in line + "\n":
+            self.mon.sendall(f"sendkey {key_name(ch)}\n".encode())
+            self._drain_monitor()
+            time.sleep(0.03)
+
+    def run(self, command):
+        self.type_line(command)
+        out = self.wait_for(PROMPT_END)
+        # drop the echoed command line and the prompt prefix that follows the output
+        out = PROMPT_RE.sub("", out)
+        first_nl = out.find("\n")
+        return out[first_nl + 1:] if first_nl >= 0 else ""
+
+    def close(self):
+        try:
+            self.mon.sendall(b"quit\n")
+            self.proc.wait(timeout=5)
+        except Exception:
+            self.proc.kill()
+        if self.log:
+            self.log.close()
+
+
+class StepAction(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        steps = getattr(namespace, "steps", None) or []
+        steps.append((option_string, values))
+        namespace.steps = steps
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__,
+                                formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--qemu", required=True, help="QEMU command line (without display/serial/monitor)")
+    p.add_argument("--log", help="write the console transcript here")
+    p.add_argument("--timeout", type=float, default=120, help="seconds to wait for each step")
+    p.add_argument("-c", "--cmd", action=StepAction, dest="steps", help="shell command to type")
+    p.add_argument("-e", "--expect", action=StepAction, dest="steps", help="regex the output must match")
+    p.add_argument("-n", "--not-expect", action=StepAction, dest="steps", help="regex the output must not match")
+    args = p.parse_args()
+
+    session = Session(args.qemu, args.log, args.timeout)
+    failures = []
+    try:
+        output = session.wait_for_boot()
+        print("[boot] reached the shell prompt")
+        label = "boot"
+        for kind, value in args.steps or []:
+            if kind in ("-c", "--cmd"):
+                label = value
+                output = session.run(value)
+                print(f"[cmd] {value}")
+                for line in output.rstrip("\n").split("\n"):
+                    print(f"      {line}")
+            elif kind in ("-e", "--expect"):
+                if not re.search(value, output, re.MULTILINE):
+                    failures.append(f"{label}: expected /{value}/")
+            else:
+                if re.search(value, output, re.MULTILINE):
+                    failures.append(f"{label}: did not expect /{value}/")
+    except Failure as e:
+        failures.append(str(e))
+    finally:
+        session.close()
+
+    if failures:
+        print("\nFAILED:")
+        for f in failures:
+            print("  " + f)
+        return 1
+    print("\nPASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

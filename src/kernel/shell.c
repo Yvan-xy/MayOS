@@ -11,7 +11,7 @@
 static char cmd_line[cmd_len] = {0};
 char* argv[MAX_ARG_NR];
 
-char cwd_cache[64] = {0};
+char cwd_cache[MAX_PATH_LEN] = {0};   // must hold any final_path, see builtin_cd
 char final_path[MAX_PATH_LEN] = {0};  // path buffer
 
 void print_prompt(void) {

@@ -188,21 +188,31 @@ void ide_read(PDISK hd, uint32_t lba, void *buf, uint32_t sec_cnt) {
 
         // 3. out read command
         cmd_out(hd->my_channel, CMD_READ_SECTOR);
-        // block when disk works(busy).
-        // wake when disk finished read
-        sema_down(&hd->my_channel->disk_done);
 
-        // 4. detect disk status (whether ready to read)
-        // exec here while wake
-        if (!busy_wait(hd)) {
-            char error[64];
-            sprintf(error, "[ERROR] %s read sector %d FAIL!!!\n", hd->name, lba);
-            PANIC(error);
+        // The drive raises DRQ and an interrupt once per sector, so each
+        // sector must be waited for separately. Reading the data port while
+        // DRQ is clear returns garbage (QEMU returns 0 and doesn't advance).
+        uint32_t sec_idx;
+        for (sec_idx = 0; sec_idx < secs_to_read; sec_idx++) {
+            // block until the drive interrupts: this sector is buffered
+            sema_down(&hd->my_channel->disk_done);
+
+            // 4. detect disk status (whether ready to read)
+            if (!busy_wait(hd)) {
+                char error[64];
+                sprintf(error, "[ERROR] %s read sector %d FAIL!!!\n", hd->name, lba);
+                PANIC(error);
+            }
+
+            // The drive fetches the next sector as soon as the last word of
+            // this one is read, so arm the interrupt before reading.
+            if (sec_idx + 1 < secs_to_read) {
+                hd->my_channel->expecting_intr = true;
+            }
+
+            // 5. read data from disk buf
+            read_from_sector(hd, (void *)((uint32_t)buf + (secs_done + sec_idx) * 512), 1);
         }
-
-        // 5. read data from disk buf
-        read_from_sector(hd, (void *)((uint32_t)buf + secs_done * 512),
-                         secs_to_read);
         secs_done += secs_to_read;
     }
     lock_release(&hd->my_channel->lock);
@@ -231,23 +241,27 @@ void ide_write(PDISK hd, uint32_t lba, void *buf, uint32_t sec_cnt) {
         // 2. specify started lba and sector number
         select_sector(hd, lba + secs_done, secs_to_read);
 
-        // 3. out read command
+        // 3. out write command
         cmd_out(hd->my_channel, CMD_WRITE_SECTOR);
 
-        // 4. detect disk status (whether ready to read)
-        if (!busy_wait(hd)) {
-            char error[64];
-            sprintf(error, "[ERROR] %s write sector %d failed!!!!!!\n", hd->name,
-                    lba);
-            PANIC(error);
+        // One sector per DRQ, and one interrupt after each sector is written.
+        uint32_t sec_idx;
+        for (sec_idx = 0; sec_idx < secs_to_read; sec_idx++) {
+            // 4. wait until the drive asks for data
+            if (!busy_wait(hd)) {
+                char error[64];
+                sprintf(error, "[ERROR] %s write sector %d failed!!!!!!\n", hd->name,
+                        lba);
+                PANIC(error);
+            }
+
+            // 5. write data to disk
+            hd->my_channel->expecting_intr = true;
+            write_to_sector(hd, (void *)((uint32_t)buf + (secs_done + sec_idx) * 512), 1);
+
+            // block while disk working
+            sema_down(&hd->my_channel->disk_done);
         }
-
-        // 5. write data to disk
-        write_to_sector(hd, (void *)((uint32_t)buf + secs_done * 512),
-                        secs_to_read);
-
-        // block while disk working
-        sema_down(&hd->my_channel->disk_done);
         secs_done += secs_to_read;
     }
     lock_release(&hd->my_channel->lock);

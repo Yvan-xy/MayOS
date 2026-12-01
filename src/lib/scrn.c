@@ -1,5 +1,6 @@
 #include <lib/scrn.h>
 #include <system.h>
+#include <dev/serial.h>
 
 /* These define our textpointer, our background and foreground
  *  colors (attributes), and x and y cursor coordinates */
@@ -78,6 +79,8 @@ void cls() {
 void putch(unsigned char c) {
     unsigned short *where;
     unsigned att = attrib << 8;
+
+    serial_putc(c);
 
     /* Handle a backspace, by moving the cursor back one space */
     if (c == 0x08) {

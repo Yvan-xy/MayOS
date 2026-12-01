@@ -1,12 +1,178 @@
-dd:
-	nasm -I ./boot/include -o ./bin/mbr.bin ./boot/mbr.s
-	nasm -I ./boot/include -o ./bin/loader.bin ./boot/loader.s
-	dd if=./bin/mbr.bin of=hd.img bs=512 count=1 conv=notrunc
-	dd if=./bin/loader.bin of=hd.img bs=512 count=4 seek=2 conv=notrunc
-	dd if=./bin/kernel.bin of=hd.img bs=512 count=200 seek=9 conv=notrunc
+# MayOS build system.
+#
+# Everything is built out of tree under build/. The toolchain lives in the
+# Docker image described by ./Dockerfile; run targets through scripts/dev.sh:
+#
+#   scripts/dev.sh make            kernel, boot loader, user programs, disk images
+#   scripts/dev.sh make run        boot in QEMU, VGA console drawn in the terminal
+#   scripts/dev.sh make test       headless boot + shell smoke test
+#   scripts/dev.sh make debug      like run, but QEMU waits for gdb on :1234
+#   scripts/dev.sh make reset-fs   discard changes made to the filesystem disk
 
-run: dd
-	bochs -q -f bochsrc
+BUILD   := build
+SRC     := src
+BOOT    := boot
+
+CC      := gcc
+LD      := ld
+AR      := ar
+NASM    := nasm
+OBJCOPY := objcopy
+QEMU    := qemu-system-i386
+PYTHON  := python3
+
+# boot/loader.s reads a fixed number of sectors for the kernel, and the MBR a
+# fixed number for the loader.
+KERNEL_MAX_SECTORS := 200
+LOADER_MAX_SECTORS := 4
+# Same size as the original bochs disk: 121 cylinders * 16 heads * 63 sectors.
+HD_SECTORS := 121968
+
+# The filesystem disk (sdb) is copied from the repository on first use, so
+# running the OS never modifies the committed image.
+FS_IMAGE := hd80M.img
+
+# ------------------------------------------------------------------ flags --
+
+BASE_CFLAGS   := -m32 -nostdinc -fno-builtin -fno-stack-protector -fno-pie \
+                 -fno-asynchronous-unwind-tables -g -I$(SRC)/include -MMD -MP
+KERNEL_CFLAGS := $(BASE_CFLAGS) -Wall -O -fomit-frame-pointer -finline-functions
+USER_CFLAGS   := $(BASE_CFLAGS) -Wall -O -fomit-frame-pointer
+
+# ---------------------------------------------------------------- sources --
+
+# User-library files that are also linked into the kernel: init and the shell
+# are kernel functions that run in ring 3 and call printf/fork/wait.
+KERNEL_SRCS := $(SRC)/main.c \
+               $(wildcard $(SRC)/kernel/*.c) \
+               $(wildcard $(SRC)/lib/*.c) \
+               $(wildcard $(SRC)/device/*.c) \
+               $(wildcard $(SRC)/fs/*.c) \
+               $(addprefix $(SRC)/lib/user/,stdio.c syscall.c assert.c)
+
+# start.o must come first: it holds __start at the kernel entry address.
+KERNEL_OBJS := $(BUILD)/obj/kernel/start.o \
+               $(patsubst $(SRC)/%.c,$(BUILD)/obj/kernel/%.o,$(KERNEL_SRCS))
+
+ULIB_SRCS := $(addprefix $(SRC)/lib/user/,stdio.c string.c syscall.c assert.c)
+ULIB_OBJS := $(patsubst $(SRC)/%.c,$(BUILD)/obj/user/%.o,$(ULIB_SRCS))
+CRT0      := $(BUILD)/obj/user/crt0.o
+ULIB      := $(BUILD)/libMay.a
+
+# Every src/user/<prog>.c or src/user/<dir>/<prog>.c becomes build/user/<prog>.
+USER_PROG_SRCS := $(wildcard $(SRC)/user/*.c) $(wildcard $(SRC)/user/*/*.c)
+USER_PROGS     := $(foreach s,$(USER_PROG_SRCS),$(BUILD)/user/$(basename $(notdir $(s))))
+
+DEPS := $(KERNEL_OBJS:.o=.d) $(ULIB_OBJS:.o=.d) \
+        $(patsubst $(SRC)/%.c,$(BUILD)/obj/user/%.d,$(USER_PROG_SRCS))
+
+# ------------------------------------------------------------------- qemu --
+
+QEMU_FLAGS := -M pc -m 32 -no-reboot \
+              -drive file=$(BUILD)/hd.img,format=raw,if=ide,index=0,media=disk \
+              -drive file=$(BUILD)/hd80M.img,format=raw,if=ide,index=1,media=disk
+QEMU_EXTRA ?=
+
+# ---------------------------------------------------------------- targets --
+
+.PHONY: all kernel user run debug test reset-fs clean
+
+all: $(BUILD)/hd.img $(BUILD)/hd80M.img $(BUILD)/kernel.elf user
+
+kernel: $(BUILD)/kernel.bin
+
+user: $(ULIB) $(USER_PROGS)
+
+# Kernel ---------------------------------------------------------------------
+
+$(BUILD)/obj/kernel/%.o: $(SRC)/%.c
+	@mkdir -p $(@D)
+	$(CC) $(KERNEL_CFLAGS) -c -o $@ $<
+
+$(BUILD)/obj/kernel/%.o: $(SRC)/%.s
+	@mkdir -p $(@D)
+	$(NASM) -f elf -o $@ $<
+
+$(BUILD)/kernel.elf: $(KERNEL_OBJS) $(SRC)/kernel.ld
+	$(LD) -m elf_i386 -T $(SRC)/kernel.ld -o $@ $(KERNEL_OBJS)
+
+$(BUILD)/kernel.bin: $(BUILD)/kernel.elf
+	$(OBJCOPY) -O binary $< $@
+	@size=$$(stat -c %s $@); max=$$(( $(KERNEL_MAX_SECTORS) * 512 )); \
+	if [ $$size -gt $$max ]; then \
+	    echo "error: kernel.bin is $$size bytes but the loader only reads $$max"; \
+	    rm -f $@; exit 1; \
+	fi
+
+# Boot sectors ---------------------------------------------------------------
+
+$(BUILD)/%.bin: $(BOOT)/%.s $(BOOT)/include/boot.s
+	@mkdir -p $(@D)
+	$(NASM) -I$(BOOT)/include/ -o $@ $<
+
+# Disk images ----------------------------------------------------------------
+
+# sda: MBR at sector 0, loader at sector 2, kernel at sector 9.
+$(BUILD)/hd.img: $(BUILD)/mbr.bin $(BUILD)/loader.bin $(BUILD)/kernel.bin
+	@size=$$(stat -c %s $(BUILD)/loader.bin); max=$$(( $(LOADER_MAX_SECTORS) * 512 )); \
+	if [ $$size -gt $$max ]; then \
+	    echo "error: loader.bin is $$size bytes but the MBR only reads $$max"; exit 1; \
+	fi
+	rm -f $@.tmp
+	dd if=/dev/zero          of=$@.tmp bs=512 count=0 seek=$(HD_SECTORS) status=none
+	dd if=$(BUILD)/mbr.bin    of=$@.tmp bs=512 conv=notrunc status=none
+	dd if=$(BUILD)/loader.bin of=$@.tmp bs=512 seek=2 conv=notrunc status=none
+	dd if=$(BUILD)/kernel.bin of=$@.tmp bs=512 seek=9 conv=notrunc status=none
+	mv $@.tmp $@
+
+# sdb: partitioned disk holding the MayOS filesystem (sdb1 is mounted as /).
+$(BUILD)/hd80M.img: | $(FS_IMAGE)
+	@mkdir -p $(@D)
+	cp --sparse=never $(FS_IMAGE) $@
+
+reset-fs:
+	rm -f $(BUILD)/hd80M.img
+	$(MAKE) $(BUILD)/hd80M.img
+
+# User programs --------------------------------------------------------------
+
+$(BUILD)/obj/user/%.o: $(SRC)/%.c
+	@mkdir -p $(@D)
+	$(CC) $(USER_CFLAGS) -c -o $@ $<
+
+$(CRT0): $(SRC)/user/start.s
+	@mkdir -p $(@D)
+	$(NASM) -f elf -o $@ $<
+
+$(ULIB): $(CRT0) $(ULIB_OBJS)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+define USER_PROG_RULE
+$(BUILD)/user/$(basename $(notdir $(1))): $(CRT0) $(patsubst $(SRC)/%.c,$(BUILD)/obj/user/%.o,$(1)) $(ULIB)
+	@mkdir -p $$(@D)
+	$(LD) -m elf_i386 -e __start -o $$@ $$^
+endef
+$(foreach s,$(USER_PROG_SRCS),$(eval $(call USER_PROG_RULE,$(s))))
+
+# Running --------------------------------------------------------------------
+
+# The VGA console is drawn in the terminal. Quit with Esc then 2 (QEMU
+# monitor), then type "quit". Console output is also logged to build/serial.log.
+run: all
+	$(QEMU) $(QEMU_FLAGS) -display curses -serial file:$(BUILD)/serial.log $(QEMU_EXTRA)
+
+debug: all
+	$(QEMU) $(QEMU_FLAGS) -display curses -serial file:$(BUILD)/serial.log -s -S $(QEMU_EXTRA)
+
+test: all
+	$(PYTHON) tools/qemu_shell.py --qemu "$(QEMU) $(QEMU_FLAGS) $(QEMU_EXTRA)" \
+	    --log $(BUILD)/test.log \
+	    -c pwd -e '^/$$' \
+	    -c ps -e 'PID' -e 'init' -e 'shell' \
+	    -c 'ls -l' -e 'Type'
 
 clean:
-	rm ./bin/loader.bin ./bin/mbr.bin
+	rm -rf $(BUILD)
+
+-include $(DEPS)

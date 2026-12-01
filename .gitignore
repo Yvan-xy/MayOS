@@ -1,22 +1,14 @@
-#vscode
+# editors
 .vscode
-
-#clion
 .idea
 
-#log
+# emulator logs
 bochs.log
 snapshot.txt
-./src/kernel.s
-./src/kernel.elf
 *.lock
-./src/build
-./src/build/*
 
-#bin
+# build output (see Makefile)
+/build/
 bin
-*.elf
-a*
 *.o
-
-
+*.elf
