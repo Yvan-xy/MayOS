@@ -1,5 +1,5 @@
-#ifndef MAY_IDT_H
-#define MAY_IDT_H
+#ifndef MAY_ARCH_IDT_H
+#define MAY_ARCH_IDT_H
 #include <system.h>
 #include <stdint.h>
 
@@ -23,6 +23,7 @@ extern void idt_load();
 extern void idt_set_gate(unsigned char num, uint32_t base, uint16_t selector, unsigned char flags);
 
 extern void idt_install();
+void idt_install_syscall_gate(void);
 
 
 /* These are function prototypes for all of the exception

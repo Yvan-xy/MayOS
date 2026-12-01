@@ -1,6 +1,6 @@
 #include <stdio.h>
 #include <lib/printk.h>
-#include <kernel/idt.h>
+#include <arch/idt.h>
 #include <kernel/exit.h>
 #include <kernel/thread.h>
 #include <kernel/interrupt.h>

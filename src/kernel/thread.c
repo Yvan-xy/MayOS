@@ -25,7 +25,6 @@ struct pid_pool {
     lock pid_lock;          // pid lock
 } pid_pool;
 
-extern void switch_to(struct task_struct* cur, struct task_struct* next);
 
 
 static void idle(void* arg UNUSED) {
@@ -91,13 +90,6 @@ void pid_pool_init(void) {
 /*  */
 
 
-/* Get the PCB pointer of the current task. */
-struct task_struct* running_thread() {
-    uint32_t esp;
-    __asm__ ("mov %%esp, %0" : "=g" (esp));
-    return (struct task_struct*)(esp & 0xfffff000);
-}
-
 /* The callback function to call the thread function
  * We need to reinit the PIC. I don't know why the damn 8259 need
  * to reinit.
@@ -117,19 +109,7 @@ static void kernel_thread(thread_func* function, void* func_arg) {
  */
 void thread_create(struct task_struct* pthread,
                    thread_func function, void* func_arg) {
-    /* Reserve the space of the interrupt frame and of thread_stack, in bytes
-     * (self_kstack is a uint32_t*, so don't subtract from it directly). */
-    pthread->self_kstack = (uint32_t*)((uintptr_t)pthread + PG_SIZE
-                                       - sizeof(struct regs)
-                                       - sizeof(struct thread_stack));
-
-    struct thread_stack* kthread_stack = (struct thread_stack*)pthread->self_kstack;
-    kthread_stack->eip = kernel_thread;
-    kthread_stack->function = function;
-    kthread_stack->func_arg = func_arg;
-
-    kthread_stack->ebp = kthread_stack->ebx = 0;
-    kthread_stack->esi = kthread_stack->edi = 0;
+    arch_init_thread_stack(pthread, kernel_thread, function, func_arg);
 }
 
 /* Init the thread, set the priority and ticks, init the stack pointer and status. */

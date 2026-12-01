@@ -1,5 +1,5 @@
-#ifndef MAY_TSS_H
-#define MAY_TSS_H
+#ifndef MAY_ARCH_GDT_H
+#define MAY_ARCH_GDT_H
 #include <kernel/thread.h>
 
 /* GDT and TSS (kernel/tss.c). */

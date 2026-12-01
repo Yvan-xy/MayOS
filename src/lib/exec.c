@@ -8,13 +8,11 @@
 #include <kernel/process.h>
 
 #define PG_SIZE         4096
-#define USER_STACK_TOP  0xc0000000
 #define MAX_PHNUM       64          // program headers we accept
 
 #define ET_EXEC         2
 #define EM_386          3
 
-extern void intr_exit(void);
 
 /* ELF magic, 32-bit class, little endian, current version. */
 static const char ELF_IDENT[7] = {0x7f, 'E', 'L', 'F', 1, 1, 1};
@@ -244,16 +242,6 @@ int32_t sys_execv(const char* path, const char* argv[]) {
     memcpy((void*)user_argv, kbuf, args_size);
     kfree(kbuf);
 
-    /* Return to user mode at the entry point. crt0 (src/user/start.s)
-     * passes ebx/ecx to main as argv/argc. */
-    struct regs* intr_0_stack = (struct regs*)((uint32_t)cur + PG_SIZE - sizeof(struct regs));
-    intr_0_stack->eax = intr_0_stack->edx = 0;
-    intr_0_stack->esi = intr_0_stack->edi = intr_0_stack->ebp = 0;
-    intr_0_stack->ebx = user_argv;
-    intr_0_stack->ecx = argc;
-    intr_0_stack->eip = entry_point;
-    intr_0_stack->useresp = user_argv;
-
-    __asm__ __volatile__ ("movl %0, %%esp; jmp intr_exit" : : "g" (intr_0_stack) : "memory");
-    return 0;
+    // the stack starts right below argv
+    arch_return_to_user(cur, entry_point, user_argv, argc, user_argv);
 }

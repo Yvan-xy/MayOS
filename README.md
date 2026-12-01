@@ -52,6 +52,21 @@ Don't use it on an image that QEMU has open.
 `tools/qemu_shell.py` drives the shell through the QEMU monitor and checks the output;
 run it with `-h` to write your own scenarios.
 
+### Source layout
+
+* `boot/`: BIOS boot: MBR and loader (real mode → protected mode, paging, loads the kernel,
+  passes a `struct boot_info`).
+* `src/arch/x86/`: everything specific to the i386 CPU: entry and interrupt stubs
+  (`start.s`), GDT/TSS, IDT and exceptions, paging (`paging.c`), thread stacks and trap frames
+  (`context.c`), the memory map (`include/arch/layout.h`), the linker script.
+* `src/kernel/`: threads and scheduling, processes, fork/exec/exit, memory pools and
+  `kmalloc`, the syscall boundary (`syscall.c`).
+* `src/fs/`, `src/device/`, `src/lib/`: filesystem, drivers (IDE, keyboard, timer, serial),
+  kernel support code.
+* `src/common/`, `src/include/common/`: code and headers shared by the kernel and user
+  programs, including the syscall ABI (`<mayos/*.h>`).
+* `src/user/`: the user library (`lib/`, `include/`) and one directory per program.
+
 ### Syscalls
 
 The numbers are in `src/include/common/mayos/syscall.h` and the user-side wrappers in

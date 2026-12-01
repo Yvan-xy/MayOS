@@ -11,7 +11,7 @@
 #include <system.h>
 #include <lib/exec.h>
 #include <dev/console.h>
-#include <kernel/idt.h>
+#include <arch/idt.h>
 #include <kernel/fork.h>
 #include <kernel/exit.h>
 #include <kernel/memory.h>
@@ -23,7 +23,6 @@ typedef void* syscall;
 
 syscall syscall_table[SYSCALL_COUNT];
 const uint32_t syscall_count = SYSCALL_COUNT;   // start.s rejects eax >= this
-extern void _syscall();
 
 static bool path_ok(const char* path) {
     return user_str_ok(path, MAX_PATH_LEN);
@@ -128,8 +127,7 @@ static void do_clear(void) {
 }
 
 void syscall_init(void) {
-    // DPL 3 trap gate: reachable with int 0x80 from user mode
-    idt_set_gate(ISR_SYSCALL, (unsigned)_syscall, SELECTOR_K_CODE, 0xEF);
+    idt_install_syscall_gate();
 
     syscall_table[SYS_GETPID]     = do_getpid;
     syscall_table[SYS_WRITE]      = do_write;

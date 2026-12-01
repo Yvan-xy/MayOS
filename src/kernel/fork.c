@@ -10,7 +10,6 @@
 
 #define PG_SIZE 4096
 
-extern void intr_exit(void);
 
 /* Copy the parent's PCB and kernel stack, and give the child its own pid and
  * its own copy of the user vaddr bitmap. */
@@ -103,28 +102,6 @@ static int32_t copy_body_stack3(struct task_struct* child_thread,
     return 0;
 }
 
-// build thread stack for child process and return 0
-static void build_child_stack(struct task_struct* child_thread) {
-    /* 1. set child process pid as 0 */
-    // get child process esp0
-    struct regs* intr_0_stack = (struct regs*)((uint32_t)child_thread + PG_SIZE - sizeof(struct regs));
-    // set func return value as 0
-    intr_0_stack->eax = 0;
-
-    // 2. build thread_stack for switch_to: it pops ebp, ebx, edi, esi (zeros,
-    // intr_exit restores the real registers) and returns into intr_exit
-    uint32_t* ret_addr_in_thread_stack = (uint32_t*)intr_0_stack - 1;
-    uint32_t* esi_ptr_in_thread_stack = (uint32_t*)intr_0_stack - 2;
-    uint32_t* edi_ptr_in_thread_stack = (uint32_t*)intr_0_stack - 3;
-    uint32_t* ebx_ptr_in_thread_stack = (uint32_t*)intr_0_stack - 4;
-    uint32_t* ebp_ptr_in_thread_stack = (uint32_t*)intr_0_stack - 5;
-
-    *ret_addr_in_thread_stack = (uint32_t)intr_exit;
-    *ebp_ptr_in_thread_stack = *ebx_ptr_in_thread_stack = *edi_ptr_in_thread_stack = *esi_ptr_in_thread_stack = 0;
-
-    // set build thread_stack stack top as stack which used when switch_to recover
-    child_thread->self_kstack = ebp_ptr_in_thread_stack;
-}
 
 // the child's fds point at the same open files (and offsets) as the parent's
 static void share_open_files(struct task_struct* thread) {
@@ -174,7 +151,7 @@ static int32_t copy_process(struct task_struct* child_thread,
     }
 
     // 4. build child thread stack and modify its pid as 0
-    build_child_stack( child_thread );
+    arch_init_fork_child( child_thread );
 
     // 5. share open files
     share_open_files( child_thread );

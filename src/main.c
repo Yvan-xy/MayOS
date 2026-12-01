@@ -3,8 +3,8 @@
 #include <kernel/init.h>
 #include <kernel/thread.h>
 #include <kernel/boot_info.h>
+#include <arch/layout.h>
 
-#define KERNEL_VIRT_BASE 0xc0000000     // low memory is mapped here too
 
 struct boot_info boot_info;
 

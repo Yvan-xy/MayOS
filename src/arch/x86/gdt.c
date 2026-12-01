@@ -1,4 +1,4 @@
-#include <kernel/tss.h>
+#include <arch/gdt.h>
 
 #define PG_SIZE 4096
 

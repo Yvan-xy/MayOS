@@ -12,6 +12,9 @@
 BUILD   := build
 SRC     := src
 BOOT    := boot
+# CPU-specific kernel code lives in $(ARCHDIR)
+ARCH    := x86
+ARCHDIR := $(SRC)/arch/$(ARCH)
 
 CC      := gcc
 LD      := ld
@@ -43,12 +46,12 @@ BASE_CFLAGS   := -m32 -nostdinc -fno-builtin -fno-stack-protector -fno-pie \
 # Kernel and user code see different headers; src/include/common holds the
 # ones they share (freestanding C headers and the syscall ABI, <mayos/*.h>).
 # Warnings are errors: the toolchain is pinned by the Docker image.
-KERNEL_CFLAGS := $(BASE_CFLAGS) -I$(SRC)/include -I$(SRC)/include/common \
+KERNEL_CFLAGS := $(BASE_CFLAGS) -I$(SRC)/include -I$(ARCHDIR)/include -I$(SRC)/include/common \
                  -Wall -Werror -O -fomit-frame-pointer -finline-functions
 USER_CFLAGS   := $(BASE_CFLAGS) -I$(SRC)/user/include -I$(SRC)/include/common \
                  -Wall -Werror -O -fomit-frame-pointer
 # kernel.bin is a flat image: the ELF's segment permissions don't matter.
-KERNEL_LDFLAGS := -m elf_i386 -T $(SRC)/kernel.ld --no-warn-rwx-segments
+KERNEL_LDFLAGS := -m elf_i386 -T $(ARCHDIR)/kernel.ld --no-warn-rwx-segments
 
 # ---------------------------------------------------------------- sources --
 
@@ -56,6 +59,7 @@ KERNEL_LDFLAGS := -m elf_i386 -T $(SRC)/kernel.ld --no-warn-rwx-segments
 COMMON_SRCS := $(wildcard $(SRC)/common/*.c)
 
 KERNEL_SRCS := $(SRC)/main.c \
+               $(wildcard $(ARCHDIR)/*.c) \
                $(wildcard $(SRC)/kernel/*.c) \
                $(wildcard $(SRC)/lib/*.c) \
                $(wildcard $(SRC)/device/*.c) \
@@ -63,7 +67,7 @@ KERNEL_SRCS := $(SRC)/main.c \
                $(COMMON_SRCS)
 
 # start.o must come first: it holds __start at the kernel entry address.
-KERNEL_OBJS := $(BUILD)/obj/kernel/start.o \
+KERNEL_OBJS := $(BUILD)/obj/kernel/arch/$(ARCH)/start.o \
                $(patsubst $(SRC)/%.c,$(BUILD)/obj/kernel/%.o,$(KERNEL_SRCS))
 
 ULIB_SRCS := $(wildcard $(SRC)/user/lib/*.c) $(COMMON_SRCS)
@@ -123,7 +127,7 @@ $(BUILD)/obj/kernel/%.o: $(SRC)/%.s
 	@mkdir -p $(@D)
 	$(NASM) -f elf -o $@ $<
 
-$(BUILD)/kernel.elf: $(KERNEL_OBJS) $(SRC)/kernel.ld
+$(BUILD)/kernel.elf: $(KERNEL_OBJS) $(ARCHDIR)/kernel.ld
 	$(LD) $(KERNEL_LDFLAGS) -o $@ $(KERNEL_OBJS)
 
 $(BUILD)/kernel.bin: $(BUILD)/kernel.elf

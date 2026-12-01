@@ -1,4 +1,4 @@
-#include <kernel/idt.h>
+#include <arch/idt.h>
 #include <lib/printk.h>
 #include <mayos/syscall.h>
 #include <kernel/syscall.h>
@@ -77,6 +77,13 @@ void isrs_install() {
     // for(int i = 0; i <= 31; ++i) {
     //     idt_set_gate(i, (unsigned)__CONCAT(isr, (#i)), SELECTOR_K_CODE, 0x8E);
     // }
+}
+
+/* int 0x80: a DPL 3 trap gate, so user mode can raise it (start.s _syscall
+ * dispatches through syscall_table) and interrupts stay enabled. */
+void idt_install_syscall_gate(void) {
+    extern void _syscall(void);
+    idt_set_gate(ISR_SYSCALL, (unsigned)_syscall, SELECTOR_K_CODE, 0xEF);
 }
 
 /* Installs the IDT */

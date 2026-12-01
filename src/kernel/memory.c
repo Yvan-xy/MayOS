@@ -10,14 +10,7 @@
 
 #define PG_SIZE 4096
 
-/* Kernel stack start at 0xc009f000, pcb start at 0xc009e000.
- * A Page frame can present 128MB memory.
- * So we set Bitmap base at 0xc009a000, then we can present 512MB memory.
- */
-#define MEM_BITMAP_BASE     0xc009a000
-#define MEM_BITMAP_BYTES    0x4000      // up to the main thread's PCB at 0xc009e000
-
-#define K_HEAP_START        0xc0100000
+// MEM_BITMAP_BASE, K_HEAP_START: see arch/layout.h
 
 #define KERNEL_USED_MEMORY  0x00100000  // Low 1MB memory used by kernel
 
@@ -165,17 +158,17 @@ static void* vaddr_get(enum pool_flags pf, uint32_t pg_cnt) {
     return (void*)vaddr_start;
 }
 
-/* Get vaddr's PTE address. */
-uint32_t* pte_ptr(uint32_t vaddr) {
-    uint32_t* pte = (uint32_t*)(0xffc00000 + ((vaddr & 0xffc00000) >> 10) + \
-                                PTE_IDX(vaddr) * 4);
-    return pte;
-}
 
-/* Get vaddr's PDE address. */
-uint32_t* pde_ptr(uint32_t vaddr) {
-    uint32_t* pde = (uint32_t*)((0xfffff000) + PDE_IDX(vaddr) * 4);
-    return pde;
+
+static void* palloc(struct pool* m_pool);
+
+/* A physical page for a page table: page tables always come from the kernel
+ * pool, whatever pool the caller allocates from. Returns 0 if none is left. */
+uint32_t alloc_page_table_frame(void) {
+    lock_acquire(&kernel_pool.lock);
+    uint32_t phys = (uint32_t)palloc(&kernel_pool);
+    lock_release(&kernel_pool.lock);
+    return phys;
 }
 
 static void* palloc(struct pool* m_pool) {
@@ -194,39 +187,6 @@ static void* palloc(struct pool* m_pool) {
     return (void*) page_phyaddr;
 }
 
-/* Map vaddr to page_phyaddr in the current page directory, creating the page
- * table if needed. Returns false if no page for the page table was left. */
-static bool page_table_add(void* _vaddr, void* _page_phyaddr) {
-    uint32_t vaddr = (uint32_t)_vaddr;
-    uint32_t page_phyaddr = (uint32_t)_page_phyaddr;
-    uint32_t* pte = pte_ptr(vaddr);
-    uint32_t* pde = pde_ptr(vaddr);
-    // only user space is reachable from ring 3
-    uint32_t us = vaddr < USER_SPACE_END ? PG_US_U : PG_US_S;
-
-    if (!(*pde & PG_P_1)) {    // create PDE if not exist
-        /* Page tables always come from the kernel pool, whatever pool the
-         * caller allocates from, so its lock is needed here. */
-        lock_acquire(&kernel_pool.lock);
-        uint32_t pde_phyaddr = (uint32_t)palloc(&kernel_pool);
-        lock_release(&kernel_pool.lock);
-        if (pde_phyaddr == 0) {
-            return false;
-        }
-
-        *pde = (pde_phyaddr | us | PG_RW_W | PG_P_1);
-
-        /* Clear the new page table through the recursive mapping */
-        memset((void*)((uint32_t)pte & 0xfffff000), 0, PG_SIZE);
-    }
-
-    /* The PTE should not exist. */
-    if (*pte & PG_P_1) {
-        PANIC("page_table_add: PTE repeat!");
-    }
-    *pte = (page_phyaddr | us | PG_RW_W | PG_P_1);
-    return true;
-}
 
 
 /*
@@ -316,14 +276,6 @@ void* get_a_page(enum pool_flags pf, uint32_t vaddr) {
     return (void*)vaddr;
 }
 
-/* Map the virtual address to the physical address. */
-uint32_t addr_v2p(uint32_t vaddr) {
-    /* Get the PTE address. */
-    uint32_t* pte = pte_ptr(vaddr);
-
-    /* Clear the attribute bits and add the low 12 bits. */
-    return((*pte & 0xfffff000) + (vaddr & 0x00000fff));
-}
 
 static mem_block* arena2block(arena* arena_, mem_block_desc* desc, uint32_t idx) {
     return (mem_block*)((uint32_t)arena_ + sizeof(arena) + idx * desc->block_size);
@@ -431,15 +383,6 @@ void pfree(uint32_t pg_phy_addr) {
     lock_release(&mem_pool->lock);
 }
 
-/* Remove the page table entry */
-void page_table_pte_remove(uint32_t vaddr) {
-    uint32_t* pte = pte_ptr(vaddr);
-    *pte &= ~PG_P_1;        // clear the pte's P bit
-    /* invlpg takes the page as a memory operand: "(%0)" names the page at
-     * vaddr. The old `"m" (vaddr)` flushed the page holding the local
-     * variable instead, so freed pages stayed reachable through the TLB. */
-    __asm__ __volatile__ ("invlpg (%0)" : : "r" (vaddr) : "memory");  // update tlb
-}
 
 /* Clear the bitmap of the virtual memory pool */
 void vaddr_remove(enum pool_flags pf, void* _vaddr, uint32_t pg_cnt) {
@@ -582,20 +525,7 @@ void kfree(void* ptr) {
     block_free(PF_KERNEL, k_block_descs, ptr);
 }
 
-static bool page_mapped(uint32_t vaddr) {
-    // only look at the PTE once its page table is known to exist
-    return (*pde_ptr(vaddr) & PG_P_1) && (*pte_ptr(vaddr) & PG_P_1);
-}
 
-// the page at vaddr is mapped in the current address space, for ring 3
-static bool user_page_ok(uint32_t vaddr) {
-    uint32_t pde = *pde_ptr(vaddr);
-    if (!(pde & PG_P_1) || !(pde & PG_US_U)) {
-        return false;
-    }
-    uint32_t pte = *pte_ptr(vaddr);
-    return (pte & PG_P_1) && (pte & PG_US_U);
-}
 
 /* A syscall may use [ptr, ptr + len): it is user space, mapped in the
  * calling process. Processes have one thread, so it stays mapped while the

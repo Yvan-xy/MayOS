@@ -6,8 +6,8 @@
 #include <lib/printk.h>
 #include <dev/serial.h>
 #include <dev/console.h>
-#include <kernel/idt.h>
-#include <kernel/tss.h>
+#include <arch/idt.h>
+#include <arch/gdt.h>
 #include <kernel/boot_info.h>
 #include <kernel/fork.h>
 #include <kernel/exit.h>

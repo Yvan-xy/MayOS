@@ -1,5 +1,5 @@
 #include <dev/ide.h>
-#include <kernel/idt.h>
+#include <arch/idt.h>
 #include <lib/sync.h>
 #include <lib/debug.h>
 #include <kernel/memory.h>
