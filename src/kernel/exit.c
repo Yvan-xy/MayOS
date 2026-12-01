@@ -60,7 +60,7 @@ static bool find_hanging_child(list_elem* pelem, intptr_t ppid) {
  * Interrupts stay off from the check to thread_block: otherwise a child
  * could exit in between, see that we aren't waiting yet, and never wake us.
  */
-pid_t sys_wait(int32_t* status) {
+int32_t sys_wait(int32_t* status) {
     struct task_struct* parent_thread = running_thread();
     INTR_STATUS old_status = close_intr();
 

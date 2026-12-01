@@ -389,8 +389,18 @@ class Fs:
 
     def install(self, src_dir, dest="/"):
         """Copy the host directory tree src_dir to dest, creating directories
-        and replacing files."""
+        and replacing files. Names and sizes are checked before anything is
+        written."""
         dest = "/" + dest.strip("/")
+        for dirpath, dirnames, filenames in os.walk(src_dir):
+            for name in dirnames + filenames:
+                if len(name) > NAME_MAX:
+                    raise FsError(f"{os.path.join(dirpath, name)}: name longer than {NAME_MAX} characters")
+            for name in filenames:
+                size = os.path.getsize(os.path.join(dirpath, name))
+                if size > MAX_BLOCKS * SECTOR:
+                    raise FsError(f"{os.path.join(dirpath, name)}: {size} bytes exceeds the "
+                                  f"{MAX_BLOCKS * SECTOR}-byte file limit")
         for dirpath, dirnames, filenames in os.walk(src_dir):
             dirnames.sort()
             rel = os.path.relpath(dirpath, src_dir)
@@ -513,6 +523,7 @@ def main():
     sub.add_parser("check")
     args = p.parse_args()
 
+    fs = None
     try:
         if args.cmd == "mkfs":
             mkfs(args.image, args.sectors)
@@ -547,11 +558,16 @@ def main():
             print(f"{ninodes} inodes, {nblocks} blocks in use, "
                   f"{len(errors)} errors, {len(warnings)} warnings")
             return 1 if errors else 0
-        if args.cmd in ("put", "mkdir", "install", "rm"):
-            fs.flush()
     except FsError as e:
         print(f"mayfs: {e}", file=sys.stderr)
         return 1
+    finally:
+        # Inodes, blocks and directory entries go to disk as they are made;
+        # the bitmaps only here. Write them even after an error, so whatever
+        # was linked in is also marked used (at worst a failed file's blocks
+        # leak; they are never handed out twice).
+        if fs is not None and args.cmd in ("put", "mkdir", "install", "rm"):
+            fs.flush()
     return 0
 
 

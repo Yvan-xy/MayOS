@@ -15,6 +15,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <mayos/syscall.h>
 
 static int passed, failed;
 
@@ -215,6 +216,29 @@ static int killed_by_touching(volatile char* addr, int write) {
     return pid > 0 && wait(&status) == pid && status == -1;
 }
 
+/* A process may load a null selector into ds/es before int 0x80; the
+ * kernel must still run the syscall with its own segments. (QEMU's TCG
+ * doesn't fault on accesses through a null data segment, so under QEMU this
+ * passes even without the fix in start.s; real CPUs and bochs raise #GP.) */
+static void test_null_segment_syscall(void) {
+    int pid = fork();
+    if (pid == 0) {
+        int32_t ret;
+        asm volatile("mov %%ds, %%cx\n"
+                     "xor %%edx, %%edx\n"
+                     "mov %%dx, %%ds\n"
+                     "mov %%dx, %%es\n"
+                     "int $0x80\n"
+                     "mov %%cx, %%ds\n"
+                     "mov %%cx, %%es\n"
+                     : "=a"(ret) : "a"(SYS_GETPID) : "ecx", "edx", "memory");
+        exit(ret > 0 ? 7 : 1);
+    }
+    int status = 0;
+    CHECK("syscall with null ds", pid > 0 && wait(&status) == pid && status == 7);
+    CHECK("wait without children returns -1", wait(&status) == -1);
+}
+
 static void test_bad_pointers(void) {
     char* kernel = (char*)0xc0001500;       // kernel code
     char* unmapped = (char*)0x30000000;     // nothing there
@@ -345,6 +369,9 @@ static void test_malloc_stress(void) {
     // must give them all back
     char* before = sbrk(0);
     CHECK("huge malloc fails cleanly", malloc(64 * 1024 * 1024) == NULL && sbrk(0) == before);
+    // sizes whose unit count or sbrk argument would overflow
+    CHECK("malloc(0xffffffff) fails", malloc(0xffffffffu) == NULL);
+    CHECK("malloc(0xfffffff0) fails", malloc(0xfffffff0u) == NULL && sbrk(0) == before);
     big = malloc(60000);
     CHECK("malloc still works afterwards", big != NULL);
     free(big);
@@ -544,6 +571,7 @@ int main(int argc, char** argv) {
     test_overwrite_and_seek();
     test_fork_shared_fd();
     test_bad_pointers();
+    test_null_segment_syscall();
     test_dir_handles();
     test_write_deny();
     test_names();

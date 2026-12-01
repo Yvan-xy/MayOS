@@ -177,6 +177,14 @@ syscall_stub:
     push ecx    ; push arguments 2
     push ebx    ; push arguments 1
 
+    ; user mode may have loaded anything (even null) into ds/es: use the
+    ; kernel's (ebx is free, its value was pushed as argument 1)
+    mov bx, 0x10
+    mov ds, bx
+    mov es, bx
+    mov fs, bx
+    mov gs, bx
+
     cmp eax, [syscall_count]        ; eax comes from user mode: bounds-check it
     jae .bad_syscall
     call [syscall_table + eax * 4]  ; Call int function

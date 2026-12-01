@@ -120,10 +120,28 @@ static int32_t do_readdir(PDIR dir, PDIR_ENTRY out) {
 
 // console
 
-static void do_clear(void) {
+/* Syscalls with nothing to return still return 0: whatever was left in eax
+ * would otherwise reach user mode. */
+static int32_t do_clear(void) {
     console_acquire();
     cls();
     console_release();
+    return 0;
+}
+
+static int32_t do_putchar(char c) {
+    sys_putchar(c);
+    return 0;
+}
+
+static int32_t do_rewinddir(PDIR dir) {
+    sys_rewinddir(dir);
+    return 0;
+}
+
+static int32_t do_ps(void) {
+    sys_ps();
+    return 0;
 }
 
 void syscall_init(void) {
@@ -134,7 +152,7 @@ void syscall_init(void) {
     syscall_table[SYS_BRK]        = sys_brk;        // an address, checked against the heap's bounds
     syscall_table[SYS_FORK]       = sys_fork;
     syscall_table[SYS_READ]       = do_read;
-    syscall_table[SYS_PUTCHAR]    = sys_putchar;
+    syscall_table[SYS_PUTCHAR]    = do_putchar;
     syscall_table[SYS_CLEAR]      = do_clear;
     syscall_table[SYS_GETCWD]     = do_getcwd;
     syscall_table[SYS_OPEN]       = do_open;
@@ -145,11 +163,11 @@ void syscall_init(void) {
     syscall_table[SYS_OPENDIR]    = do_opendir;
     syscall_table[SYS_CLOSEDIR]   = sys_closedir;
     syscall_table[SYS_READDIR]    = do_readdir;
-    syscall_table[SYS_REWINDDIR]  = sys_rewinddir;
+    syscall_table[SYS_REWINDDIR]  = do_rewinddir;
     syscall_table[SYS_RMDIR]      = do_rmdir;
     syscall_table[SYS_CHDIR]      = do_chdir;
     syscall_table[SYS_STAT]       = do_stat;
-    syscall_table[SYS_PS]         = sys_ps;
+    syscall_table[SYS_PS]         = do_ps;
     syscall_table[SYS_EXECV]      = do_execv;
     syscall_table[SYS_EXIT]       = sys_exit;
     syscall_table[SYS_WAIT]       = do_wait;

@@ -75,6 +75,12 @@ static bool handle_escape(unsigned char c) {
                 apply_sgr();
             }
             esc_state = ESC_NONE;
+        } else {
+            // not a CSI sequence after all (e.g. a newline after a stray
+            // "ESC ["): drop it and print c, so one program's broken output
+            // can't swallow what others print next
+            esc_state = ESC_NONE;
+            return false;
         }
         return true;
     }

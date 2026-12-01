@@ -18,6 +18,9 @@ typedef union header {
 } Header;
 
 #define MIN_GROW 512            // grow the heap by at least 4 KB at a time
+/* Larger requests can't fit in user space anyway; refusing them keeps the
+ * unit count and sbrk's (signed) argument from overflowing. */
+#define MAX_ALLOC 0x40000000
 
 static Header base;             // empty block that starts the circular list
 static Header* freep = NULL;    // where the last search ended
@@ -37,7 +40,7 @@ static Header* morecore(uint32_t nunits) {
 }
 
 void* malloc(uint32_t nbytes) {
-    if (nbytes == 0) {
+    if (nbytes == 0 || nbytes > MAX_ALLOC) {
         return NULL;
     }
     uint32_t nunits = (nbytes + sizeof(Header) - 1) / sizeof(Header) + 1;
