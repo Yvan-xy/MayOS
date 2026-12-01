@@ -9,8 +9,7 @@
 typedef enum _SYSCALL_NR {
     SYS_GETPID,
     SYS_WRITE,
-    SYS_MALLOC,
-    SYS_FREE,
+    SYS_BRK,        // malloc lives in the user library, on top of brk
     SYS_FORK,
     SYS_READ,
     SYS_PUTCHAR,

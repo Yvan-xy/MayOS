@@ -53,10 +53,7 @@ typedef struct _mem_block_desc {
 } mem_block_desc;
 
 typedef struct _arena {
-    /* Index of the descriptor in the owner's descriptor array (kernel or the
-     * process's u_block_desc). An index rather than a pointer: a forked child
-     * gets a copy of the arena while the descriptors live in each PCB. */
-    uint32_t desc_idx;
+    uint32_t desc_idx;              // which of k_block_descs the arena belongs to
     uint32_t cnt;                   // free blocks, or pages if large
     int large;
 } arena;
@@ -75,7 +72,6 @@ uint32_t* pde_ptr(uint32_t vaddr);
 void* malloc_page(enum pool_flags pf, uint32_t pg_cnt);
 
 void* get_kernel_pages(uint32_t pg_cnt);
-void* get_user_pages(uint32_t pg_cnt);
 void* get_a_page(enum pool_flags pf, uint32_t vaddr);
 
 void pfree(uint32_t pg_phy_addr);
@@ -87,8 +83,7 @@ void* get_a_page_without_opvaddrbitmap(enum pool_flags pf, uint32_t vaddr);
 void free_a_phy_page(uint32_t pg_phy_addr);
 void mfree_page(enum pool_flags pf, void* _vaddr, uint32_t pg_cnt);
 
-void* sys_malloc(uint32_t size);
-void sys_free(void* ptr);
+uint32_t sys_brk(uint32_t new_brk);
 void* kmalloc(uint32_t size);
 void kfree(void* ptr);
 

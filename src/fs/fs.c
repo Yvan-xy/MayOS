@@ -764,11 +764,17 @@ void close_dir_handles( int32_t pid ) {
 
 // read one of the dir_entry of dir
 // return NULL if fail
-struct _dir_entry* sys_readdir( PDIR dir ) {
-    if ( !dir_handle_ok( dir ) ) {
-        return NULL;
+// copy the next entry of dir to out: 0 if there was one, -1 at the end
+int32_t sys_readdir( PDIR dir, PDIR_ENTRY out ) {
+    if ( !dir_handle_ok( dir ) || out == NULL ) {
+        return -1;
     }
-    return dir_read( dir );
+    PDIR_ENTRY dir_e = dir_read( dir );
+    if ( dir_e == NULL ) {
+        return -1;
+    }
+    memcpy( out, dir_e, sizeof( DIR_ENTRY ) );
+    return 0;
 }
 
 // reset dir_pos of dir entry as 0

@@ -87,8 +87,8 @@ void create_user_vaddr_bitmap(struct task_struct* user_prog) {
     user_prog->userprog_vaddr.vaddr_bitmap.bitmap_bytes_len = ( 0xc0000000 - USER_VADDR_START ) / PG_SIZE / 8;
     bitmap_init( &user_prog->userprog_vaddr.vaddr_bitmap );
 
-    // set heap start address
-    user_prog->heap_start = 0;
+    // exec sets up the heap
+    user_prog->heap_start = user_prog->brk = 0;
 }
 
 // create a user process that will run the program at path, but don't
@@ -103,7 +103,6 @@ struct task_struct* process_create(const char* path, char* name) {
     create_user_vaddr_bitmap(thread);
     thread_create(thread, start_process, (void*)path);
     thread->pgdir = create_page_dir();
-    block_desc_init(thread->u_block_desc);
     if (thread->userprog_vaddr.vaddr_bitmap.bits == NULL || thread->pgdir == NULL) {
         PANIC("process_create: out of kernel memory");
     }

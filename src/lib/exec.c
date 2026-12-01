@@ -138,12 +138,10 @@ static int32_t load(const char* pathname) {
     ret = LOAD_BROKEN;
     release_old_image(cur);
 
-    /* The old heap went with the old image. Set up the new one right away,
-     * on the first page after the last segment: reading the file below may
-     * sys_malloc buffers in this process's heap, which must neither use the
-     * old free lists nor land where a segment is about to be loaded. */
+    /* The old heap went with the old image. The new one starts, empty, on
+     * the first page after the last segment (see sys_brk). */
     cur->heap_start = DIV_ROUND_UP(heap_start, PG_SIZE) * PG_SIZE;
-    block_desc_init(cur->u_block_desc);
+    cur->brk = cur->heap_start;
 
     for (i = 0; i < elf_header.e_phnum; i++) {
         if (phdrs[i].p_type == PT_LOAD && !segment_load(fd, &phdrs[i])) {

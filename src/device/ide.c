@@ -333,7 +333,7 @@ static void identify_disk(PDISK hd) {
 // scan every extend partition(addr: ext_lba) of hd by traversal
 static void partition_scan(PDISK hd, uint32_t ext_lba) {
     // avoid stack overflow
-    PBOOT_SECTOR bs = sys_malloc(sizeof(BOOT_SECTOR));
+    PBOOT_SECTOR bs = kmalloc(sizeof(BOOT_SECTOR));
     ide_read(hd, ext_lba, bs, 1);
     uint8_t part_idx = 0;
     PPARTITION_TABLE_ENREY p = bs->partition_table;
@@ -375,14 +375,14 @@ static void partition_scan(PDISK hd, uint32_t ext_lba) {
                 l_no++;
                 if (l_no >= MAXIMUM_LOGIC_PARTS_NUM) { // now support
                     // MAXIMUM_LOGIC_PARTS_NUM (i.e. 8)
-                    sys_free(bs);
+                    kfree(bs);
                     return;
                 }
             }
         }
         p++;
     }
-    sys_free(bs);
+    kfree(bs);
 }
 
 // print partition info

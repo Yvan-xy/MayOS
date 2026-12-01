@@ -60,14 +60,22 @@ void ps(void) {
     _syscall0(SYS_PS);
 }
 
-// memory
+// memory: the heap is [start, break); malloc (malloc.c) grows it with sbrk
 
-void* malloc(uint32_t size) {
-    return (void*)_syscall1(SYS_MALLOC, size);
+int32_t brk(void* addr) {
+    return (void*)_syscall1(SYS_BRK, addr) == addr ? 0 : -1;
 }
 
-void free(void* ptr) {
-    _syscall1(SYS_FREE, ptr);
+void* sbrk(intptr_t increment) {
+    uintptr_t cur = _syscall1(SYS_BRK, 0);
+    if (increment == 0) {
+        return (void*)cur;
+    }
+    uintptr_t want = cur + increment;
+    if ((uintptr_t)_syscall1(SYS_BRK, want) != want) {
+        return (void*)-1;
+    }
+    return (void*)cur;
 }
 
 // files
@@ -126,8 +134,10 @@ int32_t closedir(PDIR dir) {
     return _syscall1(SYS_CLOSEDIR, dir);
 }
 
+// like the C library's, the entry is overwritten by the next call
 PDIR_ENTRY readdir(PDIR dir) {
-    return (PDIR_ENTRY)_syscall1(SYS_READDIR, dir);
+    static DIR_ENTRY entry;
+    return _syscall2(SYS_READDIR, dir, &entry) == 0 ? &entry : NULL;
 }
 
 void rewinddir(PDIR dir) {

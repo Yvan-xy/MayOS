@@ -23,8 +23,8 @@ static int32_t copy_pcb_vaddrbitmap_stack0(struct task_struct* child_thread,
         return -1;
     }
 
-    /* Copy the whole page. u_block_desc stays a copy of the parent's: the
-     * child's heap is a copy too (see fix_child_heap_lists). */
+    /* Copy the whole page: the child starts with the parent's fields,
+     * including its heap bounds (the heap pages are copied below). */
     memcpy(child_thread, parent_thread, PG_SIZE);
 
     /* Init the data */
@@ -50,27 +50,8 @@ static int32_t copy_pcb_vaddrbitmap_stack0(struct task_struct* child_thread,
     return 0;
 }
 
-/* The heap free lists are doubly linked through the free blocks themselves
- * (user memory, now copied), but their heads live in the PCB. In the child's
- * copy, the first and last free block still point at the parent's heads.
- * Must run with the child's page directory active. */
-static void fix_child_heap_lists(struct task_struct* child_thread,
-                                 struct task_struct* parent_thread) {
-    int i;
-    for (i = 0; i < DESC_CNT; i++) {
-        list* parent_list = &parent_thread->u_block_desc[i].free_list;
-        list* child_list = &child_thread->u_block_desc[i].free_list;
-        if (child_list->head.next == &parent_list->tail) {  // empty list
-            list_init(child_list);
-            continue;
-        }
-        child_list->head.next->prev = &child_list->head;
-        child_list->tail.prev->next = &child_list->tail;
-    }
-}
-
-/* Copy every user page of the parent into a new page of the child, then fix
- * the child's heap lists. Returns -1 if memory runs out; whatever was mapped
+/* Copy every user page of the parent into a new page of the child.
+ * Returns -1 if memory runs out; whatever was mapped
  * in the child is left for the caller to release.
  *
  * Switches page directories, so the caller must keep interrupts off and hold
@@ -119,9 +100,6 @@ static int32_t copy_body_stack3(struct task_struct* child_thread,
         idx_byte++;
     }
 
-    page_dir_activate( child_thread );
-    fix_child_heap_lists( child_thread, parent_thread );
-    page_dir_activate( parent_thread );
     return 0;
 }
 

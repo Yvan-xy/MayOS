@@ -52,37 +52,14 @@ Don't use it on an image that QEMU has open.
 `tools/qemu_shell.py` drives the shell through the QEMU monitor and checks the output;
 run it with `-h` to write your own scenarios.
 
-### Syscalls list
+### Syscalls
 
-```c
-typedef enum _SYSCALL_NR {
-    SYS_GETPID,
-    SYS_WRITE,
-    SYS_MALLOC,
-    SYS_FREE,
-    SYS_FORK,
-    SYS_READ,
-    SYS_PUTCHAR,
-    SYS_CLEAR,
-    SYS_GETCWD,
-    SYS_OPEN,
-    SYS_CLOSE,
-    SYS_LSEEK,
-    SYS_UNLINK,
-    SYS_MKDIR,
-    SYS_OPENDIR,
-    SYS_CLOSEDIR,
-    SYS_CHDIR,
-    SYS_RMDIR,
-    SYS_READDIR,
-    SYS_REWINDDIR,
-    SYS_STAT,
-    SYS_PS,
-    SYS_EXECV,
-    SYS_EXIT,
-    SYS_WAIT
-} SYSCALL_NR;
-```
+The numbers are in `src/include/common/mayos/syscall.h` and the user-side wrappers in
+`src/user/include/unistd.h` and `dirent.h`: getpid, fork, wait, execv, exit, ps, brk/sbrk,
+open, close, read, write, lseek, unlink, stat, mkdir, rmdir, chdir, getcwd, opendir,
+readdir, rewinddir, closedir, putchar, clear. `malloc`/`free` are in the user library, on
+top of `sbrk`. `read` returns 0 at the end of a file; `readdir` copies the entry into the
+caller's memory.
 
 ### How to write user program for MayOS
 

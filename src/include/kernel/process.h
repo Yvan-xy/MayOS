@@ -5,6 +5,9 @@
 #define default_prio 31
 #define USER_STACK3_VADDR  (0xc0000000 - 0x1000)
 #define USER_VADDR_START 0x8048000
+/* The heap (brk) may grow up to here, leaving an unmapped guard page below
+ * the stack page. */
+#define USER_HEAP_LIMIT  (USER_STACK3_VADDR - 0x1000)
 
 struct task_struct* process_create(const char* path, char* name);
 void process_start(struct task_struct* thread);

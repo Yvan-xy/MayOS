@@ -5,6 +5,7 @@
 #include <lib/printk.h>
 #include <kernel/thread.h>
 #include <kernel/memory.h>
+#include <kernel/process.h>
 #include <kernel/interrupt.h>
 
 #define PG_SIZE 4096
@@ -158,31 +159,10 @@ static void* vaddr_get(enum pool_flags pf, uint32_t pg_cnt) {
         }
 
         vaddr_start = kernel_vaddr.vaddr_start + bit_idx_start * PG_SIZE;
-    } else {    // User process
-        struct task_struct* cur_thread = running_thread();
-
-        /* Search from heap start address */
-        uint32_t skip_cnt = SKIP_ZERO;
-        if (cur_thread->heap_start != 0) {
-            uint32_t heap_offset = cur_thread->heap_start - cur_thread->userprog_vaddr.vaddr_start;
-            skip_cnt = heap_offset / PG_SIZE;
-        }
-
-        /* Search for continuous pages */
-        bit_idx_start = bitmap_scan(&cur_thread->userprog_vaddr.vaddr_bitmap, pg_cnt, skip_cnt);
-
-        if (bit_idx_start == -1) {  // if failed, return NULL
-            return NULL;
-        }
-
-        /* Set these bits to 1 */
-        while (cnt < pg_cnt) {
-            bitmap_set(&cur_thread->userprog_vaddr.vaddr_bitmap,
-                       bit_idx_start + cnt++, 1);
-        }
-
-        vaddr_start = cur_thread->userprog_vaddr.vaddr_start + bit_idx_start * PG_SIZE;
-        ASSERT((uint32_t)vaddr_start < (0xc0000000 - PG_SIZE));
+    } else {
+        /* User space is laid out by exec (segments, stack) and brk (heap),
+         * which map pages at chosen addresses with get_a_page. */
+        PANIC("vaddr_get: user pages are mapped at fixed addresses");
     }
     return (void*)vaddr_start;
 }
@@ -298,20 +278,6 @@ void* get_kernel_pages(uint32_t pg_cnt) {
         memset(vaddr, 0, pg_cnt * PG_SIZE);
     }
     lock_release(&kernel_pool.lock);
-    return vaddr;
-}
-
-/* Apply one page from user pool
- *  return vaddr if success
- *  return NULL if failed
- */
-void* get_user_pages(uint32_t pg_cnt) {
-    lock_acquire(&user_pool.lock);
-    void* vaddr = malloc_page(PF_USER, pg_cnt);
-    if (vaddr != NULL) {
-        memset(vaddr, 0, pg_cnt * PG_SIZE);
-    }
-    lock_release(&user_pool.lock);
     return vaddr;
 }
 
@@ -439,16 +405,6 @@ static void* block_malloc(enum pool_flags PF, mem_block_desc* descs, uint32_t si
         lock_release(&mem_pool->lock);
         return (void*)block;
     }
-}
-
-/* malloc for the calling thread: kernel threads get kernel memory, user
- * processes get memory from their own heap. */
-void* sys_malloc(uint32_t size) {
-    struct task_struct* cur_thread = running_thread();
-    if (cur_thread->pgdir == NULL) {
-        return kmalloc(size);
-    }
-    return block_malloc(PF_USER, cur_thread->u_block_desc, size);
 }
 
 /* Kernel memory, mapped in every address space, whoever calls. Use it for
@@ -619,23 +575,45 @@ static void block_free(enum pool_flags PF, mem_block_desc* descs, void* ptr) {
     lock_release(&mem_pool->lock);
 }
 
-void sys_free(void* ptr) {
+void kfree(void* ptr) {
     if (ptr == NULL) {  // like free(3): freeing NULL does nothing
         return;
     }
-    struct task_struct* cur = running_thread();
-    if (cur->pgdir == NULL) {
-        kfree(ptr);
-    } else {
-        block_free(PF_USER, cur->u_block_desc, ptr);
-    }
+    block_free(PF_KERNEL, k_block_descs, ptr);
 }
 
-void kfree(void* ptr) {
-    if (ptr == NULL) {
-        return;
+static bool page_mapped(uint32_t vaddr) {
+    // only look at the PTE once its page table is known to exist
+    return (*pde_ptr(vaddr) & PG_P_1) && (*pte_ptr(vaddr) & PG_P_1);
+}
+
+/* brk(2): move the end of the calling process's heap ("break") to new_brk.
+ * The heap is [heap_start, brk), set up by exec right after the program's
+ * segments; pages are mapped (zeroed) as it grows and freed as it shrinks.
+ * Returns the break afterwards: unchanged if new_brk is 0, out of range or
+ * there isn't enough memory. User programs' malloc is built on this. */
+uint32_t sys_brk(uint32_t new_brk) {
+    struct task_struct* cur = running_thread();
+    if (new_brk == 0 || new_brk < cur->heap_start || new_brk > USER_HEAP_LIMIT) {
+        return cur->brk;
     }
-    block_free(PF_KERNEL, k_block_descs, ptr);
+
+    uint32_t old_end = DIV_ROUND_UP(cur->brk, PG_SIZE) * PG_SIZE;
+    uint32_t new_end = DIV_ROUND_UP(new_brk, PG_SIZE) * PG_SIZE;
+    uint32_t page;
+    for (page = old_end; page < new_end; page += PG_SIZE) {
+        if (page_mapped(page) || get_a_page(PF_USER, page) == NULL) {
+            if (page > old_end) {   // undo the pages mapped so far
+                mfree_page(PF_USER, (void*)old_end, (page - old_end) / PG_SIZE);
+            }
+            return cur->brk;
+        }
+    }
+    if (new_end < old_end) {
+        mfree_page(PF_USER, (void*)new_end, (old_end - new_end) / PG_SIZE);
+    }
+    cur->brk = new_brk;
+    return new_brk;
 }
 
 void mem_pools_lock(void) {

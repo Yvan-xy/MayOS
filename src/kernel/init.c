@@ -62,8 +62,7 @@ void sys_init() {
     idt_set_gate(ISR_SYSCALL, (unsigned)_syscall, SELECTOR_K_CODE, 0xEF);
     syscall_table[SYS_GETPID]     = sys_getpid;
     syscall_table[SYS_WRITE]      = sys_write;
-    syscall_table[SYS_MALLOC]     = sys_malloc;
-    syscall_table[SYS_FREE]       = sys_free;
+    syscall_table[SYS_BRK]        = sys_brk;
     syscall_table[SYS_FORK]       = sys_fork;
     syscall_table[SYS_READ]       = sys_read;
     syscall_table[SYS_PUTCHAR]    = sys_putchar;

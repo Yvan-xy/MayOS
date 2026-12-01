@@ -97,8 +97,8 @@ struct task_struct {
     uint32_t* pgdir;          // The virtual address of the page of the task it self
 
     struct virtual_addr userprog_vaddr;     // User process virtual address
-    mem_block_desc u_block_desc[DESC_CNT];  // User memory block descriptor
-    uint32_t heap_start;                    // User heap start address
+    uint32_t heap_start;                    // user heap: [heap_start, brk), see sys_brk
+    uint32_t brk;
 
     uint32_t cwd_inode_number;
     int16_t parent_pid;       // parent process pid

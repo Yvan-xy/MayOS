@@ -354,8 +354,7 @@ int32_t file_write( PFILE file, const void* buf, uint32_t count ) {
 }
 
 /*  read count bytes from file to buf
-    return read bytes number if success
-    return -1 if reach the end or fail
+    return read bytes number, 0 at the end of the file, -1 on failure
     */
 int32_t file_read( PFILE file, void* buf, uint32_t count ) {
     PINODE inode = file->fd_inode;
@@ -363,7 +362,7 @@ int32_t file_read( PFILE file, void* buf, uint32_t count ) {
         return 0;
     }
     if ( file->fd_pos >= inode->i_size ) {  // reach the file end
-        return -1;
+        return 0;
     }
     uint32_t size = inode->i_size - file->fd_pos;
     if ( size > count ) {

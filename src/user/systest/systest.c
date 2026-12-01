@@ -212,6 +212,80 @@ static void test_dirs(void) {
     CHECK("stat removed dir fails", stat("/st_dir", &st) == -1);
 }
 
+/* read returns 0 at the end of a file */
+static void test_read_eof(void) {
+    char buf[300];
+    int fd = open("/logo.txt", O_RDONLY);
+    CHECK("open logo", fd >= 0);
+    int n = read(fd, buf, sizeof(buf));
+    CHECK("read whole file", n > 0 && n < (int)sizeof(buf));
+    CHECK("read at end returns 0", read(fd, buf, sizeof(buf)) == 0);
+    close(fd);
+}
+
+/* brk/sbrk move the end of the heap; malloc is built on them */
+static void test_brk(void) {
+    char* start = sbrk(0);
+    CHECK("sbrk(0)", start != (char*)-1);
+    CHECK("grow heap", sbrk(10000) == start);
+    int i, ok = 1;
+    for (i = 0; i < 10000; i++) {
+        start[i] = (char)i;     // the new pages must be mapped and writable
+    }
+    for (i = 0; i < 10000; i++) {
+        if (start[i] != (char)i) {
+            ok = 0;
+        }
+    }
+    CHECK("new heap memory works", ok);
+    CHECK("shrink heap", brk(start) == 0 && sbrk(0) == start);
+    CHECK("break below the heap fails", brk((void*)0x1000) == -1 && sbrk(0) == start);
+    CHECK("break into the stack fails", brk((void*)0xbfffff00) == -1);
+}
+
+static void test_malloc_stress(void) {
+    char* blocks[200];
+    int i, j, ok = 1;
+    for (i = 0; i < 200; i++) {
+        int size = 1 + (i * 37) % 2000;
+        blocks[i] = malloc(size);
+        if (blocks[i] == NULL || ((uintptr_t)blocks[i] & 7)) {
+            ok = 0;
+            break;
+        }
+        memset(blocks[i], i & 0xff, size);
+    }
+    CHECK("200 mallocs, 8-byte aligned", ok);
+    for (i = 0; ok && i < 200; i++) {
+        int size = 1 + (i * 37) % 2000;
+        for (j = 0; j < size; j++) {
+            if ((unsigned char)blocks[i][j] != (i & 0xff)) {
+                ok = 0;
+            }
+        }
+    }
+    CHECK("malloc blocks keep their data", ok);
+    for (i = 0; i < 200; i += 2) {      // free every other one, then the rest
+        free(blocks[i]);
+    }
+    for (i = 1; i < 200; i += 2) {
+        free(blocks[i]);
+    }
+    char* big = malloc(60000);
+    CHECK("large malloc after frees", big != NULL);
+    if (big) {
+        memset(big, 1, 60000);
+        free(big);
+    }
+    // more than the machine has: brk maps pages until memory runs out, then
+    // must give them all back
+    char* before = sbrk(0);
+    CHECK("huge malloc fails cleanly", malloc(64 * 1024 * 1024) == NULL && sbrk(0) == before);
+    big = malloc(60000);
+    CHECK("malloc still works afterwards", big != NULL);
+    free(big);
+}
+
 static void test_malloc(void) {
     int sizes[] = {1, 15, 16, 17, 100, 500, 1024, 1025, 3000, 9000};
     char* ptrs[10];
@@ -395,6 +469,9 @@ int main(int argc, char** argv) {
     CHECK("getpid", getpid() > 0);
     test_bss();
     test_malloc();
+    test_brk();
+    test_malloc_stress();
+    test_read_eof();
     test_file_roundtrip(100);
     test_file_roundtrip(512);
     test_file_roundtrip(1500);

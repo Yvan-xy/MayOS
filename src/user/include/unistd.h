@@ -17,7 +17,7 @@ void ps(void);
 // files
 int32_t open(const char* pathname, uint8_t flags);
 int32_t close(int32_t fd);
-int32_t read(int32_t fd, void* buf, uint32_t count);   // -1 at end of file or on error
+int32_t read(int32_t fd, void* buf, uint32_t count);   // 0 at end of file, -1 on error
 int32_t write(int32_t fd, const void* buf, uint32_t count);
 int32_t lseek(int32_t fd, int32_t offset, uint8_t whence);
 int32_t unlink(const char* pathname);
@@ -28,6 +28,10 @@ int32_t mkdir(const char* pathname);
 int32_t rmdir(const char* pathname);
 int32_t chdir(const char* path);
 char* getcwd(char* buf, uint32_t size);
+
+// memory: move the end of the heap ("break"); malloc uses these
+int32_t brk(void* addr);                // 0, or -1 if the heap can't end at addr
+void* sbrk(intptr_t increment);         // the old break, or (void*)-1
 
 // console
 void clear(void);
