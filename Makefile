@@ -210,6 +210,7 @@ test: all
 	    -K a -K b -K ctrl-u -c pwd -e '^/$$' \
 	    -K x -k ctrl-c -e '\^C' \
 	    -c 'ls 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16' -e 'exceed' \
+	    -c 'mkdir /abcdefghijklmnoXYZ' -e 'longer than 15' -c 'ls /' -n abcdefghijklmno \
 	    -c '/bin/cat /logo.txt' -e 'by dyf' \
 	    -c '/bin/systest' -e 'systest done: [0-9]+ passed, 0 failed'
 	$(PYTHON) tools/mayfs.py $(TEST_DIR)/hd80M.img check

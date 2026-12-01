@@ -413,7 +413,7 @@ void ide_init() {
     // handle disks of each channel
     while (channel_no < channel_cnt) {
         channel = &channels[channel_no];
-        vsprintf(channel->name, "ide%d", channel_no);
+        sprintf(channel->name, "ide%d", channel_no);
 
         // init base port and interrupt vector number of each ide
         switch (channel_no) {
@@ -438,15 +438,20 @@ void ide_init() {
         irq_install_handler(channel->irq_no - 32, disk_intr_handler);
         dev_no = 0;     // was never reset, so a second channel's disks were skipped
         while (dev_no < 2) {
+            uint8_t disk_idx = channel_no * 2 + dev_no;
+            if (disk_idx >= hd_cnt) {   // only probe disks the BIOS found
+                break;
+            }
             PDISK hd = &channel->devices[dev_no];
             hd->my_channel = channel;
             hd->dev_no = dev_no;
             sprintf(hd->name, "sd%c", 'a' + channel_no * 2 + dev_no);
             identify_disk(hd);
-            if (dev_no != 0) { // we don't scan kernel disk (hd.img)
+            if (disk_idx != 0) { // we don't scan kernel disk (hd.img, sda)
                 partition_scan(hd, 0);
             }
             p_no = 0, l_no = 0;
+            ext_lba_base = 0;   // each disk has its own extended partition
             dev_no++;
         }
         channel_no++; // next channel

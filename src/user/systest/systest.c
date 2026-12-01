@@ -156,6 +156,40 @@ static void test_fork_shared_fd(void) {
     unlink(path);
 }
 
+/* opendir handles belong to the process that opened them. */
+static void test_dir_handles(void) {
+    PDIR d = opendir("/bin");
+    CHECK("opendir", d != NULL);
+    int pid = fork();
+    if (pid == 0) {
+        // the parent's handle: closing it here used to free it under the parent
+        exit(closedir(d) == -1 && readdir(d) == NULL ? 0 : 1);
+    }
+    int status = 0;
+    CHECK("child can't close the parent's dir", pid > 0 && wait(&status) == pid && status == 0);
+    CHECK("parent's dir still works", readdir(d) != NULL);
+    CHECK("closedir", closedir(d) == 0);
+    CHECK("closedir twice fails", closedir(d) == -1);
+    PDIR root = opendir("/");
+    CHECK("opendir /", root != NULL && readdir(root) != NULL && closedir(root) == 0);
+}
+
+/* Only one writer at a time, including the one that created the file. */
+static void test_write_deny(void) {
+    const char* path = "/st_wd";
+    int creator = open(path, O_CREAT | O_RDWR);
+    CHECK("create for writing", creator >= 0);
+    CHECK("second writer refused", open(path, O_RDWR) == -1);
+    int reader = open(path, O_RDONLY);
+    CHECK("reader allowed", reader >= 0);
+    close(reader);
+    close(creator);
+    int writer = open(path, O_RDWR);
+    CHECK("writer allowed after close", writer >= 0);
+    close(writer);
+    unlink(path);
+}
+
 static void test_names(void) {
     CHECK("15-char name works", create_file("/abcdefghijklmno", "x", 1) == 1);
     CHECK("unlink 15-char name", unlink("/abcdefghijklmno") == 0);
@@ -365,6 +399,8 @@ int main(int argc, char** argv) {
     test_append_at_block_boundary();
     test_overwrite_and_seek();
     test_fork_shared_fd();
+    test_dir_handles();
+    test_write_deny();
     test_names();
     CHECK("relative path is rejected", open("st_rel", O_CREAT | O_RDWR) == -1);
     CHECK("unlink / is rejected", unlink("/") == -1 && unlink("/..") == -1);

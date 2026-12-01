@@ -5,6 +5,7 @@
 #include <fs/file.h>
 #include <lib/user/assert.h>  // the shell runs in ring 3: no kernel PANIC/ASSERT
 #include <lib/printk.h>
+#include <lib/exec.h>
 #include <kernel/shell.h>
 #include <lib/user/syscall.h>
 
@@ -120,6 +121,8 @@ int32_t cmd_parse( char* cmd_str, char** argv, char token ) {
 int32_t argc = -1;
 
 void my_shell(void) {
+    // a restarted shell starts in / again: clear what the last one left here
+    memset(cwd_cache, 0, sizeof(cwd_cache));
     cwd_cache[0] = '/';
     while (1) {
         print_prompt();
@@ -238,6 +241,18 @@ void wash_path( char* old_abs_path, char* new_abs_path ) {
 
 // parse to absolute path without . or .. , store to final_path
 // TODO : path buf length ensure MAX_PATH_LEN
+// true if every component of path fits in a directory entry
+static bool components_fit( const char* path ) {
+    uint32_t len = 0;
+    for ( ; *path; path++ ) {
+        len = ( *path == '/' ) ? 0 : len + 1;
+        if ( len > MAX_FILE_NAME_LEN - 1 ) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void make_clear_abs_path( char* path, char* final_path ) {
     char abs_path[ MAX_PATH_LEN ] = {0};
     // judge whether abs path
@@ -250,7 +265,18 @@ void make_clear_abs_path( char* path, char* final_path ) {
             }
         }
     }
+    if ( strlen( abs_path ) + strlen( path ) >= MAX_PATH_LEN ) {
+        final_path[ 0 ] = 0;    // too long: syscalls reject the empty path
+        return;
+    }
     strcat( abs_path, path );
+    // path_parse cuts long names, so wash_path would turn a too-long name
+    // into a different, valid one. Leave such a path alone for the kernel
+    // to reject.
+    if ( !components_fit( abs_path ) ) {
+        strcpy( final_path, abs_path );
+        return;
+    }
     wash_path( abs_path, final_path );
 }
 

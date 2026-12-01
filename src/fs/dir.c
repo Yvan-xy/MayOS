@@ -158,7 +158,8 @@ bool sync_dir_entry( PDIR parent_dir, PDIR_ENTRY p_de, void* io_buf ) {
             block_bitmap_idx = -1;
             if ( block_idx < 12 ) {  // direct block
                 dir_inode->i_sectors[ block_idx ] = all_blocks[ block_idx ] = block_lba;
-            } else if ( block_idx == 12 ) {              // primary indirect block
+            } else if ( dir_inode->i_sectors[ 12 ] == 0 ) {  // no indirect table yet
+                ASSERT( block_idx == 12 );
                 dir_inode->i_sectors[ 12 ] = block_lba;  // use block_lba as primary indirect block
                 block_lba = -1;
                 block_lba = block_bitmap_alloc( cur_part );  // alloc 0th indirect block
@@ -175,7 +176,7 @@ bool sync_dir_entry( PDIR parent_dir, PDIR_ENTRY p_de, void* io_buf ) {
                 ASSERT( block_bitmap_idx != -1 );
                 bitmap_sync( cur_part, block_bitmap_idx, BLOCK_BITMAP );
 
-                all_blocks[ 12 ] = block_lba;
+                all_blocks[ block_idx ] = block_lba;
                 // write 0th indirect block addr to primary indirect block entry table
                 // TODO : addr test
                 ide_write( cur_part->my_disk, dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );

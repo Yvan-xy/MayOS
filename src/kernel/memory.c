@@ -14,6 +14,7 @@
  * So we set Bitmap base at 0xc009a000, then we can present 512MB memory.
  */
 #define MEM_BITMAP_BASE     0xc009a000
+#define MEM_BITMAP_BYTES    0x4000      // up to the main thread's PCB at 0xc009e000
 
 #define K_HEAP_START        0xc0100000
 
@@ -54,6 +55,14 @@ static void mem_pool_init(uint32_t all_memory) {
 
     /* 1 page is 4KB size */
     uint32_t all_free_pages = free_mem / PG_SIZE;
+
+    /* Three bitmaps live in MEM_BITMAP_BYTES: kernel pool, user pool and kernel
+     * vaddrs, i.e. 3 * (pages / 2) bits. Ignore memory they can't describe
+     * (about 340 MB) instead of overrunning the boot stack at 0xc009e000. */
+    uint32_t max_free_pages = MEM_BITMAP_BYTES * 8 / 3 * 2;
+    if (all_free_pages > max_free_pages) {
+        all_free_pages = max_free_pages;
+    }
 
     /* Get kernel and user page numbers */
     uint32_t kernel_free_pages = all_free_pages / 2;
@@ -499,6 +508,12 @@ void mfree_page(enum pool_flags pf, void* _vaddr, uint32_t pg_cnt) {
     uint32_t pg_phy_addr;
     uint32_t vaddr = (int32_t)_vaddr, page_cnt = 0;
     ASSERT(pg_cnt >= 1 && vaddr % PG_SIZE == 0);
+    /* The kernel vaddr bitmap and kernel page tables are shared: take the
+     * lock vaddr_get(PF_KERNEL) runs under (callers like exit don't hold it).
+     * A process's own vaddr bitmap is only touched by that process. */
+    if (pf == PF_KERNEL) {
+        lock_acquire(&kernel_pool.lock);
+    }
     pg_phy_addr = addr_v2p(vaddr);
 
     if (pg_phy_addr >= user_pool.phy_addr_start) {  // user memory
@@ -543,6 +558,9 @@ void mfree_page(enum pool_flags pf, void* _vaddr, uint32_t pg_cnt) {
 
         /* Clear the corresponding bits in bitmap */
         vaddr_remove(pf, _vaddr, pg_cnt);
+    }
+    if (pf == PF_KERNEL) {
+        lock_release(&kernel_pool.lock);
     }
 }
 

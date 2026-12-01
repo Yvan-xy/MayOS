@@ -128,7 +128,8 @@ int32_t file_create( PDIR parent_dir, char* filename, uint8_t flag ) {
     file_table[ fd_idx ].fd_pos = 0;
     file_table[ fd_idx ].fd_flag = flag;
     file_table[ fd_idx ].fd_refs = 1;
-    file_table[ fd_idx ].fd_inode->write_deny = false;
+    // like file_open: a writer holds write_deny, which file_close releases
+    file_table[ fd_idx ].fd_inode->write_deny = ( flag & ( O_WRONLY | O_RDWR ) ) != 0;
 
     DIR_ENTRY new_dir_entry;
     memset( &new_dir_entry, 0, sizeof( DIR_ENTRY ) );

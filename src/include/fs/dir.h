@@ -12,6 +12,9 @@ typedef struct _DIR {
     PINODE inode;
     uint32_t dir_pos;        // offset in dir
     uint8_t dir_buf[ 512 ];  // dir data buffer
+    // only for handles returned by opendir: see sys_opendir
+    list_elem handle_tag;
+    int32_t owner_pid;
 } dir, DIR, *PDIR;
 
 // dir entry structure

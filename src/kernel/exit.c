@@ -63,9 +63,11 @@ void release_user_memory(struct task_struct* release_thread) {
     mfree_page(PF_KERNEL, user_vaddr_pool_bitmap, bitmap_pg_cnt);
 }
 
-/* Free user's resource: memory (see release_user_memory) and opened files. */
+/* Free user's resource: memory (see release_user_memory), opened files and
+ * directories. */
 static void release_prog_resource(struct task_struct* release_thread) {
     release_user_memory(release_thread);
+    close_dir_handles(release_thread->pid);
 
     /* Close the opened files. */
     uint8_t fd_idx = 3;

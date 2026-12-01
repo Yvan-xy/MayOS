@@ -197,23 +197,33 @@ int32_t sys_execv(const char* path, const char* argv[]) {
     }
 
     /* Copy what we need out of the old image before loading overwrites it:
-     * argv and path usually live there. */
-    char* kbuf = kmalloc(MAX_ARG_BYTES);
-    if (kbuf == NULL) {
+     * argv and path usually live there (load prints the path on errors
+     * after the old image is gone). */
+    if (strlen(path) >= MAX_PATH_LEN) {
         return -1;
     }
+    char* kpath = kmalloc(MAX_PATH_LEN);
+    char* kbuf = kmalloc(MAX_ARG_BYTES);
+    if (kpath == NULL || kbuf == NULL) {
+        kfree(kpath);
+        kfree(kbuf);
+        return -1;
+    }
+    strcpy(kpath, (char*)path);
     int32_t args_size = build_args(argv, argc, kbuf);
     if (args_size == -1) {
+        kfree(kpath);
         kfree(kbuf);
         return -1;
     }
     char name[TASK_NAME_LEN];
-    const char* base = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+    const char* base = strrchr(kpath, '/') ? strrchr(kpath, '/') + 1 : kpath;
     uint32_t name_len = strlen(base) < TASK_NAME_LEN - 1 ? strlen(base) : TASK_NAME_LEN - 1;
     memcpy(name, base, name_len);
     name[name_len] = 0;
 
-    int32_t entry_point = load(path);
+    int32_t entry_point = load(kpath);
+    kfree(kpath);
     if (entry_point == LOAD_REJECTED) {
         kfree(kbuf);
         return -1;

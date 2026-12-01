@@ -394,6 +394,7 @@ int32_t sys_open( const char* pathname, uint8_t flags ) {
         /* exist file:
          * O_RDONLY,O_WRONLY,O_RDWR */
         fd = file_open( inode_no, flags );
+        dir_close( searched_record.parent_dir );
     }
 
     // here fd is pcb->fd_table index
@@ -696,13 +697,21 @@ rollback:
 // open dir
 // return dir pointer if success
 // return NULL if fail
+/* Directory handles given to user space by opendir. Each belongs to the
+ * process that opened it: a forked child gets a copy of the pointer, and
+ * letting it close the parent's handle would free kernel memory twice.
+ * Handles a process still holds are closed when it exits. */
+static list open_dir_handles;
+
+static bool dir_handle_ok( PDIR dir ) {
+    // compares addresses only, so a bogus pointer is rejected without a read
+    return dir != NULL && elem_find( &open_dir_handles, &dir->handle_tag )
+           && dir->owner_pid == running_thread()->pid;
+}
+
 PDIR sys_opendir( const char* name ) {
     if ( !path_ok( name ) ) {
         return NULL;
-    }
-    // judge the root dir
-    if ( name[ 1 ] == 0 || ( name[ 1 ] == '.' && name[ 2 ] == 0 ) ) {
-        return &root_dir;
     }
 
     // check path existence
@@ -717,7 +726,10 @@ PDIR sys_opendir( const char* name ) {
         if ( searched_record.file_type == FT_REGULAR ) {
             printk( "%s is a regular file!\n", name );
         }else if ( searched_record.file_type == FT_DIRECTORY ) {
+            // a DIR of its own even for "/": root_dir's position is shared
             ret = dir_open( cur_part, inode_no );
+            ret->owner_pid = running_thread()->pid;
+            list_append( &open_dir_handles, &ret->handle_tag );
         }
     }
     dir_close( searched_record.parent_dir );
@@ -727,18 +739,32 @@ PDIR sys_opendir( const char* name ) {
 // return 0 if successfully close dir
 // return -1 if fail
 int32_t sys_closedir( PDIR dir ) {
-    int32_t ret = -1;
-    if ( dir != NULL ) {
-        dir_close( dir );
-        ret = 0;
+    if ( !dir_handle_ok( dir ) ) {
+        return -1;
     }
-    return ret;
+    list_remove( &dir->handle_tag );
+    dir_close( dir );
+    return 0;
+}
+
+// close every directory handle that process pid still holds
+void close_dir_handles( int32_t pid ) {
+    list_elem* elem = open_dir_handles.head.next;
+    while ( elem != &open_dir_handles.tail ) {
+        list_elem* next = elem->next;
+        PDIR dir = elem2entry( DIR, handle_tag, elem );
+        if ( dir->owner_pid == pid ) {
+            list_remove( elem );
+            dir_close( dir );
+        }
+        elem = next;
+    }
 }
 
 // read one of the dir_entry of dir
 // return NULL if fail
 struct _dir_entry* sys_readdir( PDIR dir ) {
-    if ( dir == NULL ) {
+    if ( !dir_handle_ok( dir ) ) {
         return NULL;
     }
     return dir_read( dir );
@@ -746,7 +772,9 @@ struct _dir_entry* sys_readdir( PDIR dir ) {
 
 // reset dir_pos of dir entry as 0
 void sys_rewinddir( PDIR dir ) {
-    dir->dir_pos = 0;
+    if ( dir_handle_ok( dir ) ) {
+        dir->dir_pos = 0;
+    }
 }
 
 // remove empty dir
@@ -970,7 +998,7 @@ void filesys_init( void ) {
     while ( channel_no < channel_cnt ) {
         dev_no = 0;
         while ( dev_no < 2 ) {
-            if ( dev_no == 0 ) {  // skip base hd60M.img
+            if ( channel_no == 0 && dev_no == 0 ) {  // skip the kernel disk (sda)
                 dev_no++;
                 continue;
             }
@@ -1012,6 +1040,7 @@ void filesys_init( void ) {
     list_traversal( &partition_list, mount_partition, ( int )default_part );
 
     open_root_dir( cur_part );
+    list_init( &open_dir_handles );
 
     /* init file tabel */
     uint32_t fd_idx = 0;
