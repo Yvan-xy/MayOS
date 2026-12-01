@@ -33,11 +33,10 @@ char* uitoa(uint32_t value, char *str, int radix) {
     char *p = reverse;
 
     *p++ = '\0';
-    while (value != 0) {
+    do {    // do-while so that 0 prints as "0"
         *p++ = "0123456789abcdef"[value%radix];
         value /= radix;
-        if (value == 0) break;
-    }
+    } while (value != 0);
     p--;
 
     while (p >= reverse) {

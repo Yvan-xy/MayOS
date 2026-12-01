@@ -151,13 +151,13 @@ static bool busy_wait(PDISK hd) {
     PIDE_CHANNEL channel = hd->my_channel;
     // as ATA book says:All actions required in this state shall be completed
     // within 31 s
-    uint16_t time_limit = 30 * 1000; // maximum wait time
-    while (time_limit -= 10 >= 0) {
+    int32_t time_limit = 30 * 1000; // maximum wait time in ms
+    while (time_limit > 0) {
         if (!(inportb(reg_status(channel)) & BIT_STAT_BSY)) {
             return (inportb(reg_status(channel)) & BIT_STAT_DRQ);
-        } else {
-            mtime_sleep(10);
         }
+        mtime_sleep(10);
+        time_limit -= 10;
     }
     return false;
 }

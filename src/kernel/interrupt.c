@@ -1,4 +1,8 @@
+#include <stdio.h>
 #include <lib/printk.h>
+#include <kernel/idt.h>
+#include <kernel/exit.h>
+#include <kernel/thread.h>
 #include <kernel/interrupt.h>
 
 /* This array is actually an array of function pointers. We use
@@ -50,17 +54,46 @@ char *exception_messages[] = {
     "Reserved"
 };
 
-/* All of our Exception handling Interrupt Service Routines will
-*  point to this function. This will tell us what exception has
-*  happened! Right now, we simply halt the system by hitting an
-*  endless loop. All ISRs disable interrupts while they are being
-*  serviced as a 'locking' mechanism to prevent an IRQ from
-*  happening and messing up kernel data structures */
+#define INT_PAGE_FAULT 14
+
+/* All CPU exceptions end up here (interrupt gates, so IF is clear).
+ *
+ * An exception raised in ring 3 is the process's fault: report it and kill
+ * the process with exit status -1, like a crashing program on any other OS.
+ * An exception in ring 0 is a kernel bug: dump the state and halt.
+ */
 void fault_handler(struct regs *r) {
-    if (r->int_no < 32) {
-        puts(exception_messages[r->int_no]);
-        puts(" Exception. System Halted!\n");
-        for (;;);
+    struct task_struct* cur = running_thread();
+    const char* what = r->int_no < 32 ? exception_messages[r->int_no] : "Unknown";
+    uint32_t cr2 = 0;
+    if (r->int_no == INT_PAGE_FAULT) {
+        __asm__ __volatile__ ("mov %%cr2, %0" : "=r" (cr2));
+    }
+
+    if ((r->cs & 3) == 3 && cur->pgdir != NULL) {
+        printk("\n[kernel] %s (pid %d) killed: %s at eip=0x%x, err=0x%x, cr2=0x%x\n",
+               cur->name, cur->pid, what, r->eip, r->err_code, cr2);
+        /* sys_exit runs in process context like a syscall, interrupts on. */
+        open_intr();
+        sys_exit(-1);
+        return;     // not reached: sys_exit never returns to a dying process
+    }
+
+    /* Kernel fault. Don't take the console lock: its holder may be what broke. */
+    close_intr();
+    char buf[160];
+    sprintf(buf, "\n%s Exception. System Halted!\n", what);
+    puts(buf);
+    sprintf(buf, "  int=%d err=0x%x eip=0x%x cs=0x%x eflags=0x%x cr2=0x%x\n",
+            r->int_no, r->err_code, r->eip, r->cs, r->eflags, cr2);
+    puts(buf);
+    sprintf(buf, "  eax=0x%x ebx=0x%x ecx=0x%x edx=0x%x esi=0x%x edi=0x%x ebp=0x%x\n",
+            r->eax, r->ebx, r->ecx, r->edx, r->esi, r->edi, r->ebp);
+    puts(buf);
+    sprintf(buf, "  task=%s pid=%d\n", cur->name, cur->pid);
+    puts(buf);
+    for (;;) {
+        __asm__ __volatile__ ("cli; hlt");
     }
 }
 
@@ -147,22 +180,20 @@ void irq_handler(struct regs *r) {
     }
     */
 
+    /* Acknowledge the PIC first. The timer handler may switch to another
+    *  thread and not come back here for a long time; IF stays clear until
+    *  we return (interrupt gate), so the early EOI can't nest this IRQ.
+    *  IRQ8 - 15 come through the slave controller, which needs its own EOI. */
+    if (r->int_no >= 40) {
+        outportb(0xA0, 0x20);
+    }
+    outportb(0x20, 0x20);
+
     int idx = r->int_no - 32;
     handler = irq_routines[idx];
     if (handler) {
         handler(r);
     }
-
-    /* If the IDT entry that was invoked was greater than 40
-    *  (meaning IRQ8 - 15), then we need to send an EOI to
-    *  the slave controller */
-    if (r->int_no >= 40) {
-        outportb(0xA0, 0x20);
-    }
-
-    /* In either case, we need to send an EOI to the master
-    *  interrupt controller too */
-    outportb(0x20, 0x20);
 }
 
 /* Open interrupt flag. Return old status. */

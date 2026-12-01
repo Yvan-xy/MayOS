@@ -2,6 +2,7 @@
  *
  *   /bin/systest            run every test
  *   /bin/systest dirfill    fill a directory past its direct blocks, then empty it
+ *   /bin/systest fault      dereference NULL; the kernel should kill only this process
  *   /bin/systest args ...   (used by the exec test) check the argv it was given
  *
  * Prints "FAIL ..." for each failed check and finishes with
@@ -283,6 +284,12 @@ int main(int argc, char** argv) {
     if (argc >= 2 && !strcmp(argv[1], "dirfill")) {
         test_dirfill();
         return report();
+    }
+    if (argc >= 2 && !strcmp(argv[1], "fault")) {
+        volatile int* p = (int*)0;
+        *p = 1;
+        printf("systest: still alive after a NULL write\n");
+        return 1;
     }
 
     CHECK("getpid", getpid() > 0);

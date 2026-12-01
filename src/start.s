@@ -33,18 +33,30 @@ idt_load:
 
 
 ;--- Set Interrupt service routine ---
+; Every stub leaves the same frame (struct regs): the CPU pushes an error
+; code for some exceptions, the others push a dummy 0 to keep the layout.
 %macro m_isr 1
 [global isr%1]
 isr%1:
-    cli
     push 0
     push %1
     jmp isr_common_stub
 %endmacro
 
+%macro m_isr_errcode 1
+[global isr%1]
+isr%1:
+    push %1
+    jmp isr_common_stub
+%endmacro
+
 %assign i 0
-%rep 32 
-    m_isr i   
+%rep 32
+%if i == 8 || (i >= 10 && i <= 14) || i == 17 || i == 21 || i == 29 || i == 30
+    m_isr_errcode i
+%else
+    m_isr i
+%endif
 %assign i i+1
 %endrep
 
@@ -63,10 +75,6 @@ isr_common_stub:
     push es
     push fs
     push gs
-    
-    mov al, 0x20    ; send EOI
-    out 0xa0, al
-    out 0x20, al
 
     mov ax, 0x10   ; kernel data selector
     mov ds, ax
@@ -93,8 +101,6 @@ isr_common_stub:
 %macro m_irq 1
 [global irq%1]
 irq%1:
-    cli
-    cli
     push 0
     push %1+32
     jmp irq_common_stub
@@ -110,16 +116,13 @@ irq%1:
 
 extern irq_handler
 
+; EOI is sent by irq_handler (kernel/interrupt.c) before the C handler runs.
 irq_common_stub:
     pusha
     push ds
     push es
     push fs
     push gs
-
-    mov al, 0x20    ; send EOI
-    out 0xa0, al
-    out 0x20, al
 
     mov ax,0x10
     mov ds, ax

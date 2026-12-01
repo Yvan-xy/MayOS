@@ -3,7 +3,9 @@
 #include <lib/printk.h>
 #include <kernel/interrupt.h>
 
-#define IRQ0_FREQUENCY          100
+/* The PIT fires IRQ0 this many times per second. The scheduler's time slice
+ * is task_struct.priority ticks, so this also sets how long a slice lasts. */
+#define IRQ0_FREQUENCY          1000
 #define mil_seconds_per_intr    (1000 / IRQ0_FREQUENCY)
 
 void timer_phase(int hz) {
@@ -15,13 +17,9 @@ void timer_phase(int hz) {
 
 /* This will keep track of how many ticks that the system
 *  has been running for */
-int timer_ticks = 0;
+volatile uint32_t timer_ticks = 0;
 
-/* Handles the timer. In this case, it's very simple: We
-*  increment the 'timer_ticks' variable every time the
-*  timer fires. By default, the timer fires 18.222 times
-*  per second. Why 18.222Hz? Some engineer at IBM must've
-*  been smoking something funky */
+/* IRQ0: count ticks and preempt the running thread when its slice is used up. */
 void timer_handler(struct regs *r) {
     /* Increment our 'tick count' */
     timer_ticks++;
@@ -63,6 +61,6 @@ void mtime_sleep(uint32_t m_seconds) {
 }
 
 void timer_init() {
-    timer_phase(1000);   // tigger 100 times pre second
+    timer_phase(IRQ0_FREQUENCY);
     timer_install();
 }
