@@ -10,7 +10,7 @@
 PPARTITION cur_part;  // current partition cursor
 
 // find the part_name partition and assign the cur to cur_part
-static bool mount_partition(list_elem* pelem, void* arg ) {
+static bool mount_partition(list_elem* pelem, intptr_t arg ) {
     char* part_name = ( char* )arg;
     PPARTITION part = elem2entry( PARTITION, part_tag, pelem );
     if ( !strcmp( part->name, part_name ) ) {
@@ -1037,7 +1037,7 @@ void filesys_init( void ) {
     char default_part[ 8 ] = "sdb1";  // default partition name to mount
 
     // mount the partition
-    list_traversal( &partition_list, mount_partition, ( int )default_part );
+    list_traversal( &partition_list, mount_partition, ( intptr_t )default_part );
 
     open_root_dir( cur_part );
     list_init( &open_dir_handles );

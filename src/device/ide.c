@@ -211,7 +211,7 @@ void ide_read(PDISK hd, uint32_t lba, void *buf, uint32_t sec_cnt) {
             }
 
             // 5. read data from disk buf
-            read_from_sector(hd, (void *)((uint32_t)buf + (secs_done + sec_idx) * 512), 1);
+            read_from_sector(hd, (void *)((uintptr_t)buf + (secs_done + sec_idx) * 512), 1);
         }
         secs_done += secs_to_read;
     }
@@ -257,7 +257,7 @@ void ide_write(PDISK hd, uint32_t lba, void *buf, uint32_t sec_cnt) {
 
             // 5. write data to disk
             hd->my_channel->expecting_intr = true;
-            write_to_sector(hd, (void *)((uint32_t)buf + (secs_done + sec_idx) * 512), 1);
+            write_to_sector(hd, (void *)((uintptr_t)buf + (secs_done + sec_idx) * 512), 1);
 
             // block while disk working
             sema_down(&hd->my_channel->disk_done);
@@ -386,7 +386,7 @@ static void partition_scan(PDISK hd, uint32_t ext_lba) {
 }
 
 // print partition info
-static bool print_partition_info(list_elem* pelem, int arg UNUSED) {
+static bool print_partition_info(list_elem* pelem, intptr_t arg UNUSED) {
     PPARTITION part = elem2entry(PARTITION, part_tag, pelem);
     //%s start_lba:0x%x, sec_cnt:0x%x\n"
     printk("   %s start_lba:%p, sec_cnt:%p\n", part->name, part->start_lba,
@@ -457,6 +457,6 @@ void ide_init() {
         channel_no++; // next channel
     }
     printk("\n   all partition info\n");
-    list_traversal(&partition_list, print_partition_info, NULL);
+    list_traversal(&partition_list, print_partition_info, 0);
     printk("ide_init done\n");
 }

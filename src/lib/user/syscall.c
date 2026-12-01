@@ -6,7 +6,7 @@
 #include <dev/console.h>
 #include <kernel/fork.h>
 #include <kernel/exit.h>
-#include <kernel/thread.h>|
+#include <kernel/thread.h>
 #include <kernel/memory.h>
 #include <lib/user/syscall.h>
 #include <kernel/interrupt.h>
@@ -15,7 +15,7 @@
 // syscall without argc
 #define _syscall0( NUMBER )                                                                                                                                                                            \
     ( {                                                                                                                                                                                                \
-        int retval;                                                                                                                                                                                    \
+        intptr_t retval;                                                                                                                                                                                    \
         asm volatile( "int $0x80" : "=a"( retval ) : "a"( NUMBER ) : "memory" );                                                                                                                       \
         retval;                                                                                                                                                                                        \
     } )
@@ -23,7 +23,7 @@
 // syscall with 1 argc
 #define _syscall1( NUMBER, ARG1 )                                                                                                                                                                      \
     ( {                                                                                                                                                                                                \
-        int retval;                                                                                                                                                                                    \
+        intptr_t retval;                                                                                                                                                                                    \
         asm volatile( "int $0x80" : "=a"( retval ) : "a"( NUMBER ), "b"( ARG1 ) : "memory" );                                                                                                          \
         retval;                                                                                                                                                                                        \
     } )
@@ -31,7 +31,7 @@
 // syscall with 2 argc
 #define _syscall2( NUMBER, ARG1, ARG2 )                                                                                                                                                                \
     ( {                                                                                                                                                                                                \
-        int retval;                                                                                                                                                                                    \
+        intptr_t retval;                                                                                                                                                                                    \
         asm volatile( "int $0x80" : "=a"( retval ) : "a"( NUMBER ), "b"( ARG1 ), "c"( ARG2 ) : "memory" );                                                                                             \
         retval;                                                                                                                                                                                        \
     } )
@@ -39,7 +39,7 @@
 // syscall with 3 argc
 #define _syscall3( NUMBER, ARG1, ARG2, ARG3 )                                                                                                                                                          \
     ( {                                                                                                                                                                                                \
-        int retval;                                                                                                                                                                                    \
+        intptr_t retval;                                                                                                                                                                                    \
         asm volatile( "int $0x80" : "=a"( retval ) : "a"( NUMBER ), "b"( ARG1 ), "c"( ARG2 ), "d"( ARG3 ) : "memory" );                                                                                \
         retval;                                                                                                                                                                                        \
     } )
@@ -79,7 +79,7 @@ void putchar(char ascii_char) {
 }
 
 char* getcwd(char* buf, uint32_t size) {
-    return _syscall2(SYS_GETCWD, buf, size);
+    return (char*)_syscall2(SYS_GETCWD, buf, size);
 }
 
 int32_t open(const char* pathname, uint8_t flags) {
@@ -103,7 +103,7 @@ int32_t mkdir( const char* pathname ) {
 }
 
 PDIR opendir( const char* name ) {
-    return _syscall1(SYS_OPENDIR, name);
+    return (PDIR)_syscall1(SYS_OPENDIR, name);
 }
 
 int32_t closedir( PDIR dir ) {
@@ -111,7 +111,7 @@ int32_t closedir( PDIR dir ) {
 }
 
 struct _dir_entry* readdir( PDIR dir ) {
-    return _syscall1(SYS_READDIR, dir);
+    return (struct _dir_entry*)_syscall1(SYS_READDIR, dir);
 }
 
 void rewinddir( PDIR dir ) {

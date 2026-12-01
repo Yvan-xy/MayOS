@@ -1,6 +1,7 @@
 #include <kernel/idt.h>
 #include <lib/printk.h>
 #include <lib/user/syscall.h>
+#include <kernel/init.h>
 #include <kernel/interrupt.h>
 
 /* Declare an IDT of 256 entries. Although we will only use the
@@ -82,7 +83,7 @@ void isrs_install() {
 void idt_install() {
     /* Sets the special IDT pointer up, just like in 'gdt.c' */
     idtp.limit = (sizeof (struct idt_entry) * 256) - 1;
-    idtp.base = &idt;
+    idtp.base = (uint32_t)(uintptr_t)&idt;
 
     /* Clear out the entire IDT, initializing it to zeros */
     memset(&idt, 0, sizeof(struct idt_entry) * 256);

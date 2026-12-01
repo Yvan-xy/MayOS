@@ -36,8 +36,11 @@ FS_IMAGE := hd80M.img
 
 BASE_CFLAGS   := -m32 -nostdinc -fno-builtin -fno-stack-protector -fno-pie \
                  -fno-asynchronous-unwind-tables -g -I$(SRC)/include -MMD -MP
-KERNEL_CFLAGS := $(BASE_CFLAGS) -Wall -O -fomit-frame-pointer -finline-functions
-USER_CFLAGS   := $(BASE_CFLAGS) -Wall -O -fomit-frame-pointer
+# Warnings are errors: the toolchain is pinned by the Docker image.
+KERNEL_CFLAGS := $(BASE_CFLAGS) -Wall -Werror -O -fomit-frame-pointer -finline-functions
+USER_CFLAGS   := $(BASE_CFLAGS) -Wall -Werror -O -fomit-frame-pointer
+# kernel.bin is a flat image: the ELF's segment permissions don't matter.
+KERNEL_LDFLAGS := -m elf_i386 -T $(SRC)/kernel.ld --no-warn-rwx-segments
 
 # ---------------------------------------------------------------- sources --
 
@@ -108,7 +111,7 @@ $(BUILD)/obj/kernel/%.o: $(SRC)/%.s
 	$(NASM) -f elf -o $@ $<
 
 $(BUILD)/kernel.elf: $(KERNEL_OBJS) $(SRC)/kernel.ld
-	$(LD) -m elf_i386 -T $(SRC)/kernel.ld -o $@ $(KERNEL_OBJS)
+	$(LD) $(KERNEL_LDFLAGS) -o $@ $(KERNEL_OBJS)
 
 $(BUILD)/kernel.bin: $(BUILD)/kernel.elf
 	$(OBJCOPY) -O binary $< $@

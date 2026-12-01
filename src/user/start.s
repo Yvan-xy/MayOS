@@ -10,3 +10,6 @@ __start:
 
     push eax
     call exit
+
+; No executable stack needed (silences the linker warning).
+section .note.GNU-stack noalloc noexec nowrite progbits

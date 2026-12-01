@@ -54,7 +54,7 @@ void release_pid(pid_t pid) {
 }
 
 /* Check task's pid */
-bool pid_check(struct list_elem* pelem, int32_t pid) {
+static bool pid_check(list_elem* pelem, intptr_t pid) {
     struct task_struct* pthread =
         elem2entry(struct task_struct, all_list_tag, pelem);
 
@@ -66,7 +66,7 @@ bool pid_check(struct list_elem* pelem, int32_t pid) {
 
 /* Find the PCB according to the pid. */
 struct task_struct* pid2thread(int32_t pid) {
-    struct list_elem* pelem = list_traversal(&thread_all_list, pid_check, pid);
+    list_elem* pelem = list_traversal(&thread_all_list, pid_check, pid);
     if (pelem == NULL) {
         return NULL;
     }
@@ -119,7 +119,7 @@ void thread_create(struct task_struct* pthread,
                    thread_func function, void* func_arg) {
     /* Reserve the space of the interrupt frame and of thread_stack, in bytes
      * (self_kstack is a uint32_t*, so don't subtract from it directly). */
-    pthread->self_kstack = (uint32_t*)((uint32_t)pthread + PG_SIZE
+    pthread->self_kstack = (uint32_t*)((uintptr_t)pthread + PG_SIZE
                                        - sizeof(struct regs)
                                        - sizeof(struct thread_stack));
 
@@ -143,7 +143,7 @@ void init_thread(struct task_struct* pthread, char* name, int prio) {
         pthread->status = TASK_READY;
     }
 
-    pthread->self_kstack = (uint32_t*)((uint32_t)pthread + PG_SIZE);
+    pthread->self_kstack = (uint32_t*)((uintptr_t)pthread + PG_SIZE);
     pthread->priority = prio;
     pthread->ticks = prio;
     pthread->elapsed_ticks = 0;
@@ -356,7 +356,7 @@ static void pad_print_int(int32_t value) {
 }
 
 // print thread info in list_traversal
-bool elem2thread_info( struct list_elem* pelem, int arg UNUSED ) {
+static bool elem2thread_info( list_elem* pelem, intptr_t arg UNUSED ) {
     struct task_struct* pthread = elem2entry(struct task_struct, all_list_tag, pelem);
 
     pad_print_int( pthread->pid );

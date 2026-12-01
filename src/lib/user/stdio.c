@@ -1,6 +1,7 @@
 #include <stdio.h>
 #include <system.h>
 #include <fs/file.h>
+#include <lib/user/syscall.h>
 
 char* itoa(int value, char *str, int radix) {
     char reverse[36];
@@ -46,45 +47,20 @@ char* uitoa(uint32_t value, char *str, int radix) {
     return str;
 }
 
+/* "0x" followed by 8 hex digits */
 char* uitoa_p(uint32_t num, char *str) {
-    int idx = 7;
-    uint8_t buf[9], head[11];
-    uint32_t ch = 0;
-    uint32_t mask = 0x0000000F;
-    for (int i = 0; i < 8 ; i++) {
-        ch = num & mask;
-
-        /* get each char */
-        while (ch > 0xf) {
-            ch >>= 4;
-        }
-
-        /* Check bigger than 0xa */
-        if (ch <= 9) {
-            ch += '0';
-        } else {
-            ch -= 10;
-            ch += 'A';
-        }
-
-        buf[idx] = ch;
-        idx--;
-        mask <<= 4;
+    int i;
+    *str++ = '0';
+    *str++ = 'x';
+    for (i = 0; i < 8; i++) {
+        *str++ = "0123456789ABCDEF"[(num >> (28 - 4 * i)) & 0xf];
     }
-
-    /* Add hex format */
-    buf[8]  = 0;
-    head[0] = '0';
-    head[1] = 'x';
-
-    memcpy(head+2, buf, strlen(buf));
-    head[10] = buf[8];
-    strcpy(str, head);
+    *str = '\0';
+    return str;
 }
 
 void vsprintf(char *buf, const char *fmt, va_list args) {
     char *p;
-    va_list p_next_arg = args;
 
     for (p = buf; *fmt; fmt++) {
         if (*fmt != '%') {
@@ -94,23 +70,23 @@ void vsprintf(char *buf, const char *fmt, va_list args) {
         fmt++;  // *fmt = '%'
         switch (*fmt) {
         case 'd':
-            itoa(va_arg(p_next_arg, int),p,10);
+            itoa(va_arg(args, int),p,10);
             p += strlen(p);
             break;
         case 'x':
-            uitoa(va_arg(p_next_arg, unsigned int),p,16);
+            uitoa(va_arg(args, unsigned int),p,16);
             p += strlen(p);
             break;
         case 'c':
-            *p++ = va_arg(p_next_arg, char);
+            *p++ = (char)va_arg(args, int);   // char is promoted to int
             break;
         case 's':
             *p = '\0';
-            strcat(p, va_arg(p_next_arg, char *));
+            strcat(p, va_arg(args, char *));
             p += strlen(p);
             break;
         case 'p':
-            uitoa_p(va_arg(p_next_arg, unsigned int), p);
+            uitoa_p(va_arg(args, unsigned int), p);
             p += strlen(p);
             break;
         default:
@@ -133,7 +109,6 @@ uint32_t printf(const char *fmt, ...) {
 
 uint32_t sprintf(char* buf, const char* fmt, ...) {
     va_list args;
-    uint32_t retval;
     va_start(args, fmt);
     vsprintf(buf, fmt, args);
     va_end(args);

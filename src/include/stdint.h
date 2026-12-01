@@ -11,5 +11,9 @@ typedef unsigned short int         uint16_t;
 typedef unsigned int               uint32_t;
 typedef unsigned long long int     uint64_t;
 
+/* Integers that can hold a pointer: 32 bits on i386, 64 on x86_64. Use them
+ * (not uint32_t) whenever a pointer is turned into a number. */
+typedef __INTPTR_TYPE__            intptr_t;
+typedef __UINTPTR_TYPE__           uintptr_t;
 
 #endif

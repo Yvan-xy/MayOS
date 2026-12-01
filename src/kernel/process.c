@@ -27,10 +27,10 @@ void start_process(void* filename_) {
 
     proc_stack->gs = 0;
     proc_stack->ds = proc_stack->es = proc_stack->fs = SELECTOR_U_DATA;
-    proc_stack->eip = function;
+    proc_stack->eip = (uint32_t)(uintptr_t)function;
     proc_stack->cs = SELECTOR_U_CODE;
     proc_stack->eflags = (EFLAGS_IOPL_0 | EFLAGS_MBS | EFLAGS_IF_1);
-    proc_stack->useresp = (void*)((uint32_t)get_a_page(PF_USER, USER_STACK3_VADDR) + PG_SIZE);
+    proc_stack->useresp = (uint32_t)(uintptr_t)get_a_page(PF_USER, USER_STACK3_VADDR) + PG_SIZE;
     proc_stack->ss = SELECTOR_U_DATA;
     __asm__ __volatile__ ("movl %0, %%esp; jmp intr_exit" \
                           : : "g" (proc_stack) : "memory");

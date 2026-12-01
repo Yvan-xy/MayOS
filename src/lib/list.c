@@ -66,7 +66,7 @@ int elem_find(list* plist, list_elem* obj_elem) {
     return 0;
 }
 
-list_elem* list_traversal(list* plist, function func, int arg) {
+list_elem* list_traversal(list* plist, list_func func, intptr_t arg) {
     list_elem* elem = plist->head.next;
     if (list_empty(plist)) {
         return NULL;

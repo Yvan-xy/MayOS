@@ -80,7 +80,7 @@ static void release_prog_resource(struct task_struct* release_thread) {
 }
 
 /* list_traversal's callback function. */
-static bool find_child(list_elem* pelem, int32_t ppid) {
+static bool find_child(list_elem* pelem, intptr_t ppid) {
     struct task_struct* pthread =
         elem2entry(struct task_struct, all_list_tag, pelem);
     if (pthread->parent_pid == ppid) {
@@ -90,7 +90,7 @@ static bool find_child(list_elem* pelem, int32_t ppid) {
 }
 
 /* list_traversal's callback function. */
-static bool init_adopt_a_child(list_elem* pelem, int32_t pid) {
+static bool init_adopt_a_child(list_elem* pelem, intptr_t pid) {
     struct task_struct* pthread =
         elem2entry(struct task_struct, all_list_tag, pelem);
     if (pthread->parent_pid == pid) {
@@ -99,7 +99,7 @@ static bool init_adopt_a_child(list_elem* pelem, int32_t pid) {
     return false;
 }
 
-static bool find_hanging_child(list_elem* pelem, int32_t ppid) {
+static bool find_hanging_child(list_elem* pelem, intptr_t ppid) {
     struct task_struct* pthread =
         elem2entry(struct task_struct, all_list_tag, pelem);
 

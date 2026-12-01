@@ -137,7 +137,7 @@ void putch(unsigned char c) {
 }
 
 /* Uses the above routine to output a string... */
-void puts(char *text) {
+void puts(const char *text) {
     while (*text) {
         putch(*text++);
     }
@@ -165,6 +165,6 @@ void settextcolor(unsigned char forecolor, unsigned char backcolor) {
 
 /* Sets our text-mode VGA pointer, then clears the screen for us */
 void init_video(void) {
-    textmemptr = (unsigned int *)0xC00B8000;
+    textmemptr = (unsigned short *)0xC00B8000;
     cls();
 }

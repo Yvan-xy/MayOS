@@ -3,7 +3,7 @@
 
 #include <lib/scrn.h>
 #include <string.h>
-#define NULL    ((void*)0)
+#include <stddef.h>
 
 /* ----------- GDT ----------- */
 #define DESC_G_4K       1
@@ -69,8 +69,9 @@ struct gdt_desc {
 #define EFLAGS_IOPL_3 (3<<12)  // IOPL3: user proc IO test under Non-System call 
 #define EFLAGS_IOPL_0 (0<<12)  // IOPL_0
 
-#define DIV_ROUND_UP(X, STEP) ((X + STEP - 1) / (STEP))
-#define bool int
+#define DIV_ROUND_UP(X, STEP) (((X) + (STEP) - 1) / (STEP))
+
+typedef _Bool bool;
 #define true 1
 #define false 0
 
