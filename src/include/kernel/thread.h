@@ -118,6 +118,9 @@ struct task_struct* pid2thread(int32_t pid);
 extern void init(void);
 
 void thread_init(void);
+void thread_start_init(void);
+pid_t fork_pid(void);
+void release_pid(pid_t pid);
 void thread_yield(void);
 void thread_block(enum task_status status);
 void thread_unblock(struct task_struct* pthread);

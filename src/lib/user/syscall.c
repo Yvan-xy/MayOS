@@ -62,8 +62,8 @@ uint32_t write(int32_t fd, const void* buf, uint32_t count) {
     return _syscall3(SYS_WRITE, fd, buf, count);
 }
 
-pid_t fork(void) {
-    _syscall0(SYS_FORK);
+int32_t fork(void) {
+    return _syscall0(SYS_FORK);
 }
 
 void clear(void) {

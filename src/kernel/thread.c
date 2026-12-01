@@ -38,6 +38,9 @@ static void idle(void* arg UNUSED) {
 static uint16_t allocate_pid(void) {
     lock_acquire(&pid_pool.pid_lock);
     int32_t bit_idx = bitmap_scan(&pid_pool.pid_bitmap, 1, SKIP_ZERO);
+    if (bit_idx == -1) {
+        PANIC("allocate_pid: out of pids");
+    }
     bitmap_set(&pid_pool.pid_bitmap, bit_idx, 1);
     lock_release(&pid_pool.pid_lock);
     return (bit_idx + pid_pool.pid_start);
@@ -107,14 +110,18 @@ static void kernel_thread(thread_func* function, void* func_arg) {
 
 /* Create a new thread, set the thread function and arguments.
  * Init the thread stack. Set eip to kernel_thread.
+ *
+ * Kernel stack layout from the top of the PCB page down: a struct regs that
+ * start_process fills to enter ring 3 (and where the CPU puts the frame on
+ * every later trap from ring 3), then the thread_stack switch_to starts from.
  */
 void thread_create(struct task_struct* pthread,
                    thread_func function, void* func_arg) {
-    /* Reserve the stack space of interrupt. */
-    pthread->self_kstack -= sizeof(struct regs);
-
-    /* Reserve the space of thread_stack. */
-    pthread->self_kstack -= sizeof(struct thread_stack);
+    /* Reserve the space of the interrupt frame and of thread_stack, in bytes
+     * (self_kstack is a uint32_t*, so don't subtract from it directly). */
+    pthread->self_kstack = (uint32_t*)((uint32_t)pthread + PG_SIZE
+                                       - sizeof(struct regs)
+                                       - sizeof(struct thread_stack));
 
     struct thread_stack* kthread_stack = (struct thread_stack*)pthread->self_kstack;
     kthread_stack->eip = kernel_thread;
@@ -151,6 +158,7 @@ void init_thread(struct task_struct* pthread, char* name, int prio) {
         ++fd_idx;
     }
     pthread->cwd_inode_number = 0;
+    pthread->parent_pid = -1;   // fork sets the real parent
     pthread->stack_magic = STACK_MAGIC;
 }
 
@@ -255,16 +263,26 @@ void schedule() {
     switch_to(cur, next);
 }
 
+/* The first user process. Created first so that it gets pid 1, but only made
+ * runnable by thread_start_init(), once the kernel is fully initialised:
+ * the shell must not run before the filesystem is mounted. */
+static struct task_struct* init_process;
+
 void thread_init(void) {
     list_init(&thread_all_list);
     list_init(&thread_ready_list);
     pid_pool_init();
 
-    process_execute(init, "init");
+    init_process = process_create(init, "init");
+    ASSERT(init_process != NULL && init_process->pid == 1);
 
     make_main_thread();
 
     idle_thread = thread_start("idle", 10, idle, NULL);
+}
+
+void thread_start_init(void) {
+    process_start(init_process);
 }
 
 /* Block the thread. */
@@ -317,65 +335,66 @@ void thread_yield(void) {
     set_intr_status(old_status);
 }
 
-// print with align blank space
-static void pad_print( char* buf, int32_t buf_len, void* ptr, char format ) {
-    memset( buf, 0, buf_len );
-    uint8_t out_pad_0idx = 0;
-    switch ( format ) {
-    case 's':
-        out_pad_0idx = sprintf( buf, "%s", ptr );
-        break;
-    case 'd':
-        out_pad_0idx = sprintf( buf, "%d", *( ( int16_t* )ptr ) );
-    case 'x':
-        out_pad_0idx = sprintf( buf, "%x", *( ( uint32_t* )ptr ) );
+#define PS_COLUMN 16
+
+// print str left-aligned in a PS_COLUMN-wide column
+static void pad_print_str(const char* str) {
+    char buf[PS_COLUMN];
+    int len = strlen(str);
+    if (len > PS_COLUMN - 1) {
+        len = PS_COLUMN - 1;
     }
-    while ( out_pad_0idx < buf_len ) {  // padding with blank space
-        buf[ out_pad_0idx ] = ' ';
-        out_pad_0idx++;
-    }
-    sys_write( FD_STDOUT, buf, buf_len - 1 );
+    memset(buf, ' ', PS_COLUMN);
+    memcpy(buf, str, len);
+    sys_write(FD_STDOUT, buf, PS_COLUMN - 1);
+}
+
+static void pad_print_int(int32_t value) {
+    char buf[PS_COLUMN];
+    sprintf(buf, "%d", value);
+    pad_print_str(buf);
 }
 
 // print thread info in list_traversal
 bool elem2thread_info( struct list_elem* pelem, int arg UNUSED ) {
     struct task_struct* pthread = elem2entry(struct task_struct, all_list_tag, pelem);
-    char out_pad[ 16 ] = {0};
 
-    pad_print( out_pad, 16, &pthread->pid, 'd' );
+    pad_print_int( pthread->pid );
 
     if ( pthread->parent_pid == -1 ) {
-        pad_print( out_pad, 16, "NULL", 's' );
+        pad_print_str( "NULL" );
     } else {
-        pad_print( out_pad, 16, &pthread->parent_pid, 'd' );
+        pad_print_int( pthread->parent_pid );
     }
 
     switch ( pthread->status ) {
     case TASK_RUNNING:
-        pad_print( out_pad, 16, "RUNNING", 's' );
+        pad_print_str( "RUNNING" );
         break;
     case TASK_READY:
-        pad_print( out_pad, 16, "READY", 's' );
+        pad_print_str( "READY" );
         break;
     case TASK_BLOCKED:
-        pad_print( out_pad, 16, "BLOCKED", 's' );
+        pad_print_str( "BLOCKED" );
         break;
     case TASK_WAITING:
-        pad_print( out_pad, 16, "WAITING", 's' );
+        pad_print_str( "WAITING" );
         break;
     case TASK_HANGING:
-        pad_print( out_pad, 16, "HANGING", 's' );
+        pad_print_str( "HANGING" );
         break;
     case TASK_DIED:
-        pad_print( out_pad, 16, "DIED", 's' );
+        pad_print_str( "DIED" );
+        break;
     }
-    pad_print( out_pad, 16, &pthread->elapsed_ticks, 'x' );
+    pad_print_int( pthread->elapsed_ticks );
 
-    memset( out_pad, 0, 16 );
-    ASSERT( strlen( pthread->name ) < 17 );
-    memcpy( out_pad, pthread->name, strlen( pthread->name ) );
-    strcat( out_pad, "\n" );
-    sys_write( FD_STDOUT, out_pad, strlen( out_pad ) );
+    // name (< TASK_NAME_LEN chars) + '\n' + NUL
+    char out_name[ TASK_NAME_LEN + 1 ];
+    ASSERT( strlen( pthread->name ) < TASK_NAME_LEN );
+    strcpy( out_name, pthread->name );
+    strcat( out_name, "\n" );
+    sys_write( FD_STDOUT, out_name, strlen( out_name ) );
     return false;  // continue traversal
 }
 

@@ -34,7 +34,10 @@ int main() {
 
     cls();
     print_logo();
-    print_prompt();
+
+    /* Only now let init run: it starts the shell, which needs the
+     * filesystem and prints its own prompt. */
+    thread_start_init();
     thread_exit(running_thread(), true);
     return 0;
 }

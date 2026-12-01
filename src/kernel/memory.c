@@ -350,13 +350,12 @@ uint32_t addr_v2p(uint32_t vaddr) {
     return((*pte & 0xfffff000) + (vaddr & 0x00000fff));
 }
 
-mem_block* arena2block(arena* arena_, uint32_t idx) {
-    return (mem_block*)((uint32_t)arena_ + sizeof(arena) +
-                        idx * arena_->desc->block_size);
+static mem_block* arena2block(arena* arena_, mem_block_desc* desc, uint32_t idx) {
+    return (mem_block*)((uint32_t)arena_ + sizeof(arena) + idx * desc->block_size);
 }
 
-arena* block2arena(mem_block* block) {
-    return (struct arena*)((uint32_t)block & 0xfffff000);
+static arena* block2arena(mem_block* block) {
+    return (arena*)((uint32_t)block & 0xfffff000);
 }
 
 /* Allocate size bytes from the given pool: blocks of 16..1024 bytes come from
@@ -379,7 +378,7 @@ static void* block_malloc(enum pool_flags PF, mem_block_desc* descs, uint32_t si
 
         if (arena_ != NULL) {
             memset(arena_, 0, page_cnt * PG_SIZE);
-            arena_->desc = NULL;
+            arena_->desc_idx = 0;
             arena_->cnt = page_cnt;
             arena_->large = true;
             lock_release(&mem_pool->lock);
@@ -407,7 +406,7 @@ static void* block_malloc(enum pool_flags PF, mem_block_desc* descs, uint32_t si
             }
             memset(arena_, 0, PG_SIZE);
 
-            arena_->desc = &descs[desc_idx];
+            arena_->desc_idx = desc_idx;
             arena_->large = false;
             arena_->cnt = descs[desc_idx].blocks_per_arena;
             uint32_t block_idx;
@@ -416,9 +415,8 @@ static void* block_malloc(enum pool_flags PF, mem_block_desc* descs, uint32_t si
 
             /* Insert these blocks into the descriptor's free_list */
             for (block_idx = 0; block_idx < descs[desc_idx].blocks_per_arena; block_idx++) {
-                block = arena2block(arena_, block_idx);
-                ASSERT(!elem_find(&arena_->desc->free_list, &block->free_elem));
-                list_append(&arena_->desc->free_list, &block->free_elem);
+                block = arena2block(arena_, &descs[desc_idx], block_idx);
+                list_append(&descs[desc_idx].free_list, &block->free_elem);
             }
             set_intr_status(old_status);
         }
@@ -572,53 +570,67 @@ void* get_a_page_without_opvaddrbitmap(enum pool_flags pf, uint32_t vaddr) {
     return (void*)vaddr;
 }
 
-/* Free a block from block_malloc(PF, ...). */
-static void block_free(enum pool_flags PF, void* ptr) {
-    {
-        struct pool* mem_pool = PF == PF_KERNEL ? &kernel_pool : &user_pool;
-        if (PF == PF_KERNEL) {
-            ASSERT((uint32_t)ptr >= K_HEAP_START);
-        }
-
-        lock_acquire(&mem_pool->lock);
-        mem_block* block = ptr;
-        arena* arena_ = block2arena(block);
-
-        ASSERT(arena_->large == 0 || arena_->large == 1);
-
-        /* Free all pages if it is large block,
-         * recovery the block to free list if it is not large block.
-         */
-        if (arena_->desc == NULL && arena_->large == true) {
-            mfree_page(PF, arena_, arena_->cnt);
-        } else {
-            list_append(&arena_->desc->free_list, &block->free_elem);
-
-            /* Free the arena if its all blocks is free. */
-            if (++arena_->cnt == arena_->desc->blocks_per_arena) {
-                uint32_t block_idx;
-                for (block_idx = 0; block_idx < arena_->desc->blocks_per_arena; block_idx++) {
-                    mem_block* b = arena2block(arena_, block_idx);
-                    ASSERT(elem_find(&arena_->desc->free_list, &b->free_elem));
-                    list_remove(&b->free_elem); // remove all blocks of this arena from free list
-                }
-                mfree_page(PF, arena_, 1);
-            }
-        }
-        lock_release(&mem_pool->lock);
+/* Free a block from block_malloc(PF, descs, ...). */
+static void block_free(enum pool_flags PF, mem_block_desc* descs, void* ptr) {
+    struct pool* mem_pool = PF == PF_KERNEL ? &kernel_pool : &user_pool;
+    if (PF == PF_KERNEL) {
+        ASSERT((uint32_t)ptr >= K_HEAP_START);
     }
+
+    lock_acquire(&mem_pool->lock);
+    mem_block* block = ptr;
+    arena* arena_ = block2arena(block);
+
+    ASSERT(arena_->large == 0 || arena_->large == 1);
+
+    /* Free all pages if it is large block,
+     * recovery the block to free list if it is not large block.
+     */
+    if (arena_->large == true) {
+        mfree_page(PF, arena_, arena_->cnt);
+    } else {
+        ASSERT(arena_->desc_idx < DESC_CNT);
+        mem_block_desc* desc = &descs[arena_->desc_idx];
+        list_append(&desc->free_list, &block->free_elem);
+
+        /* Free the arena if its all blocks is free. */
+        if (++arena_->cnt == desc->blocks_per_arena) {
+            uint32_t block_idx;
+            for (block_idx = 0; block_idx < desc->blocks_per_arena; block_idx++) {
+                mem_block* b = arena2block(arena_, desc, block_idx);
+                list_remove(&b->free_elem); // remove all blocks of this arena from free list
+            }
+            mfree_page(PF, arena_, 1);
+        }
+    }
+    lock_release(&mem_pool->lock);
 }
 
 void sys_free(void* ptr) {
     if (ptr == NULL) {  // like free(3): freeing NULL does nothing
         return;
     }
-    block_free(running_thread()->pgdir == NULL ? PF_KERNEL : PF_USER, ptr);
+    struct task_struct* cur = running_thread();
+    if (cur->pgdir == NULL) {
+        kfree(ptr);
+    } else {
+        block_free(PF_USER, cur->u_block_desc, ptr);
+    }
 }
 
 void kfree(void* ptr) {
     if (ptr == NULL) {
         return;
     }
-    block_free(PF_KERNEL, ptr);
+    block_free(PF_KERNEL, k_block_descs, ptr);
+}
+
+void mem_pools_lock(void) {
+    lock_acquire(&user_pool.lock);
+    lock_acquire(&kernel_pool.lock);
+}
+
+void mem_pools_unlock(void) {
+    lock_release(&kernel_pool.lock);
+    lock_release(&user_pool.lock);
 }

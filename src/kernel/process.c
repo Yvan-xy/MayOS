@@ -17,9 +17,10 @@ void start_process(void* filename_) {
     void* function = filename_;
     struct task_struct* cur = running_thread();
 
-    /* Set esp to the interrupt stack */
-    cur->self_kstack += sizeof(struct thread_stack);
-    struct regs* proc_stack = (struct regs*)cur->self_kstack;
+    /* The interrupt frame reserved by thread_create, at the top of the PCB
+     * page. Computed from the PCB rather than self_kstack: interrupts are on
+     * here, and a context switch overwrites self_kstack. */
+    struct regs* proc_stack = (struct regs*)((uint32_t)cur + PG_SIZE - sizeof(struct regs));
 
     proc_stack->edi = proc_stack->esi = proc_stack->ebp = proc_stack->esp = 0;
     proc_stack->ebx = proc_stack->edx = proc_stack->ecx = proc_stack->eax = 0;
@@ -82,16 +83,27 @@ void create_user_vaddr_bitmap(struct task_struct* user_prog) {
     user_prog->heap_start = 0;
 }
 
-// create user process
-void process_execute(void* filename, char* name) {
+// create a user process that will run function `filename`, but don't
+// schedule it yet (see process_start)
+struct task_struct* process_create(void* filename, char* name) {
     // PCB allocated in kernel memory pool
     struct task_struct* thread = get_kernel_pages(1);
+    if (thread == NULL) {
+        return NULL;
+    }
     init_thread(thread, name, default_prio);
     create_user_vaddr_bitmap(thread);
     thread_create(thread, start_process, filename);
     thread->pgdir = create_page_dir();
     block_desc_init(thread->u_block_desc);
+    if (thread->userprog_vaddr.vaddr_bitmap.bits == NULL || thread->pgdir == NULL) {
+        PANIC("process_create: out of kernel memory");
+    }
+    return thread;
+}
 
+// make a process from process_create runnable
+void process_start(struct task_struct* thread) {
     INTR_STATUS old_status = close_intr();
     ASSERT(!elem_find(&thread_ready_list, &thread->general_tag));
     list_append(&thread_ready_list, &thread->general_tag);
@@ -99,4 +111,9 @@ void process_execute(void* filename, char* name) {
     ASSERT(!elem_find(&thread_all_list, &thread->all_list_tag));
     list_append(&thread_all_list, &thread->all_list_tag);
     set_intr_status(old_status);
+}
+
+// create user process
+void process_execute(void* filename, char* name) {
+    process_start(process_create(filename, name));
 }

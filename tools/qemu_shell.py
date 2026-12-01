@@ -8,6 +8,7 @@ kernel through the real PS/2 keyboard driver.
 Steps are given in order on the command line:
 
   -c CMD     type CMD at the shell prompt and wait for the next prompt
+  -k KEY     press one QEMU key (e.g. ctrl-l) and wait for the next prompt
   -e REGEX   the output of the previous -c (or the boot log, if no -c came
              before it) must match REGEX (re.MULTILINE)
   -n REGEX   ... must NOT match REGEX
@@ -158,6 +159,11 @@ class Session:
             self._drain_monitor()
             time.sleep(0.03)
 
+    def press(self, key):
+        self.mon.sendall(f"sendkey {key}\n".encode())
+        self._drain_monitor()
+        return self.wait_for(PROMPT_END)
+
     def run(self, command):
         self.type_line(command)
         out = self.wait_for(PROMPT_END)
@@ -190,6 +196,7 @@ def main():
     p.add_argument("--log", help="write the console transcript here")
     p.add_argument("--timeout", type=float, default=120, help="seconds to wait for each step")
     p.add_argument("-c", "--cmd", action=StepAction, dest="steps", help="shell command to type")
+    p.add_argument("-k", "--key", action=StepAction, dest="steps", help="QEMU key to press")
     p.add_argument("-e", "--expect", action=StepAction, dest="steps", help="regex the output must match")
     p.add_argument("-n", "--not-expect", action=StepAction, dest="steps", help="regex the output must not match")
     args = p.parse_args()
@@ -201,10 +208,14 @@ def main():
         print("[boot] reached the shell prompt")
         label = "boot"
         for kind, value in args.steps or []:
-            if kind in ("-c", "--cmd"):
+            if kind in ("-c", "--cmd", "-k", "--key"):
                 label = value
-                output = session.run(value)
-                print(f"[cmd] {value}")
+                if kind in ("-c", "--cmd"):
+                    output = session.run(value)
+                    print(f"[cmd] {value}")
+                else:
+                    output = session.press(value)
+                    print(f"[key] {value}")
                 for line in output.rstrip("\n").split("\n"):
                     print(f"      {line}")
             elif kind in ("-e", "--expect"):

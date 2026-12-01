@@ -6,6 +6,8 @@
 #define USER_STACK3_VADDR  (0xc0000000 - 0x1000)
 #define USER_VADDR_START 0x8048000
 
+struct task_struct* process_create(void* filename, char* name);
+void process_start(struct task_struct* thread);
 void process_execute(void* filename, char* name);
 void start_process(void* filename_);
 void process_activate(struct task_struct* pthread);

@@ -2,6 +2,7 @@
  *
  *   /bin/systest            run every test
  *   /bin/systest dirfill    fill a directory past its direct blocks, then empty it
+ *   /bin/systest proc       only the process tests (fork, wait, exec, faults)
  *   /bin/systest fault      dereference NULL; the kernel should kill only this process
  *   /bin/systest args ...   (used by the exec test) check the argv it was given
  *
@@ -211,6 +212,33 @@ static void test_nested_fork(void) {
     CHECK("fork from a forked process", pid > 0 && wait(&status) == pid && status == 5);
 }
 
+/* A child freeing inherited heap blocks used to link them into the parent's
+ * free list, after which the parent's next free() overwrote a block it was
+ * still using. */
+static void test_fork_heap(void) {
+    char* a = malloc(32);
+    char* b = malloc(32);
+    int i, ok = 1;
+    memset(a, 0x11, 32);
+    int pid = fork();
+    if (pid == 0) {
+        free(a);
+        free(b);
+        char* c = malloc(32);   // the child's heap must still work
+        exit(c != NULL ? 0 : 1);
+    }
+    int status = 0;
+    CHECK("child frees inherited blocks", pid > 0 && wait(&status) == pid && status == 0);
+    free(b);
+    for (i = 0; i < 32; i++) {
+        if (a[i] != 0x11) {
+            ok = 0;
+        }
+    }
+    CHECK("parent heap intact after child free", ok);
+    free(a);
+}
+
 static void test_exec_args(void) {
     int pid = fork();
     if (pid == 0) {
@@ -277,12 +305,24 @@ static int report(void) {
     return failed;
 }
 
+static void process_tests(void) {
+    test_fork_wait();
+    test_nested_fork();
+    test_fork_heap();
+    test_exec_args();
+    test_user_fault();
+}
+
 int main(int argc, char** argv) {
     if (argc >= 2 && !strcmp(argv[1], "args")) {
         return check_args(argc, argv);
     }
     if (argc >= 2 && !strcmp(argv[1], "dirfill")) {
         test_dirfill();
+        return report();
+    }
+    if (argc >= 2 && !strcmp(argv[1], "proc")) {
+        process_tests();
         return report();
     }
     if (argc >= 2 && !strcmp(argv[1], "fault")) {
@@ -303,10 +343,7 @@ int main(int argc, char** argv) {
     test_overwrite_and_seek();
     test_names();
     test_dirs();
-    test_fork_wait();
-    test_nested_fork();
-    test_exec_args();
-    test_user_fault();
+    process_tests();
     test_large_stdout_write();
     return report();
 }

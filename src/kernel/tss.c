@@ -29,8 +29,8 @@ typedef struct _TSS {
     uint32_t fs;
     uint32_t gs;
     uint32_t ldt;
-    uint32_t trace;
-    uint32_t io_base;
+    uint16_t trace;     // offset 0x64
+    uint16_t io_base;   // offset 0x66: where the CPU reads the I/O map base
 } TSS, *PTSS;
 static TSS tss;
 
@@ -59,6 +59,8 @@ void tss_init() {
     uint32_t tss_size = sizeof(tss);
     memset(&tss, 0, tss_size);
     tss.ss0 = SELECTOR_K_STACK;
+    /* An I/O map base at or past the TSS limit means "no I/O bitmap": with
+     * IOPL 0, every in/out in ring 3 raises #GP. */
     tss.io_base = tss_size;
 
     // gdt base addr:0x900

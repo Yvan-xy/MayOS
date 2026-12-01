@@ -53,8 +53,11 @@ typedef struct _mem_block_desc {
 } mem_block_desc;
 
 typedef struct _arena {
-    mem_block_desc* desc;           // The descriptor of the arena
-    uint32_t cnt;                   // The number of free mem_block
+    /* Index of the descriptor in the owner's descriptor array (kernel or the
+     * process's u_block_desc). An index rather than a pointer: a forked child
+     * gets a copy of the arena while the descriptors live in each PCB. */
+    uint32_t desc_idx;
+    uint32_t cnt;                   // free blocks, or pages if large
     int large;
 } arena;
 
@@ -88,5 +91,10 @@ void* sys_malloc(uint32_t size);
 void sys_free(void* ptr);
 void* kmalloc(uint32_t size);
 void kfree(void* ptr);
+
+/* Hold both pool locks, user then kernel, e.g. while the page directory of
+ * another process is active and blocking would switch it back. */
+void mem_pools_lock(void);
+void mem_pools_unlock(void);
 
 #endif

@@ -41,7 +41,7 @@ uint32_t getpid(void);
 uint32_t write(int32_t fd, const void* buf, uint32_t count);
 void* malloc(uint32_t size);
 void free(void* ptr);
-uint16_t fork(void);
+int32_t fork(void);
 uint32_t read(int fd, void* buf, uint32_t count);
 void putchar(char ascii_char);
 void clear(void);

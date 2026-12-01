@@ -3,7 +3,7 @@
 
 #include <system.h>
 
-pid_t sys_fork(void);
-
+/* Returns the child's pid to the parent, 0 to the child, -1 on failure. */
+int32_t sys_fork(void);
 
 #endif

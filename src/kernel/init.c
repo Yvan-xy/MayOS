@@ -79,19 +79,34 @@ void sys_init() {
     syscall_table[SYS_WAIT]       = sys_wait;
 }
 
+/* The first user process (pid 1). It runs the shell in a child, reaps
+ * orphaned processes that get re-parented to it, and starts a new shell if
+ * the shell dies (e.g. killed by a CPU exception). Runs in ring 3, so it only
+ * uses the user library: no PANIC/ASSERT, which execute privileged code. */
 void init(void) {
-    uint32_t ret_pid = fork();
-    if (ret_pid) {
-        int status;
-        int child_pid;
-        /* Handle zombie process. */
-        while(1) {
-            child_pid = wait(&status);
-            printf("I'm init, My pid is 1, I recieve a child," \
-                   "It's pid is %d, status is %d\n", child_pid, status);
+    while (1) {
+        int32_t shell_pid = fork();
+        if (shell_pid == 0) {
+            my_shell();
+            exit(0);
         }
-    } else {
-        my_shell();
+        if (shell_pid < 0) {
+            printf("init: fork failed, retrying\n");
+            continue;
+        }
+
+        while (1) {
+            int32_t status;
+            int32_t child_pid = wait(&status);
+            if (child_pid == shell_pid) {
+                printf("init: shell (pid %d) exited with status %d, starting a new one\n",
+                       child_pid, status);
+                break;
+            }
+            if (child_pid == -1) {      // no children: can't happen while the shell lives
+                break;
+            }
+            /* otherwise an orphan was reaped */
+        }
     }
-    PANIC("init: should not be here");
 }
