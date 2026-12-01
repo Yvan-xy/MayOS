@@ -9,6 +9,7 @@ Steps are given in order on the command line:
 
   -c CMD     type CMD at the shell prompt and wait for the next prompt
   -k KEY     press one QEMU key (e.g. ctrl-l) and wait for the next prompt
+  -K KEY     press one QEMU key without waiting (e.g. backspace mid-line)
   -e REGEX   the output of the previous -c (or the boot log, if no -c came
              before it) must match REGEX (re.MULTILINE)
   -n REGEX   ... must NOT match REGEX
@@ -159,9 +160,12 @@ class Session:
             self._drain_monitor()
             time.sleep(0.03)
 
-    def press(self, key):
+    def press(self, key, wait=True):
         self.mon.sendall(f"sendkey {key}\n".encode())
         self._drain_monitor()
+        if not wait:
+            time.sleep(0.05)
+            return None
         return self.wait_for(PROMPT_END)
 
     def run(self, command):
@@ -197,6 +201,8 @@ def main():
     p.add_argument("--timeout", type=float, default=120, help="seconds to wait for each step")
     p.add_argument("-c", "--cmd", action=StepAction, dest="steps", help="shell command to type")
     p.add_argument("-k", "--key", action=StepAction, dest="steps", help="QEMU key to press")
+    p.add_argument("-K", "--key-nowait", action=StepAction, dest="steps",
+                   help="QEMU key to press without waiting for a prompt")
     p.add_argument("-e", "--expect", action=StepAction, dest="steps", help="regex the output must match")
     p.add_argument("-n", "--not-expect", action=StepAction, dest="steps", help="regex the output must not match")
     args = p.parse_args()
@@ -208,6 +214,9 @@ def main():
         print("[boot] reached the shell prompt")
         label = "boot"
         for kind, value in args.steps or []:
+            if kind in ("-K", "--key-nowait"):
+                session.press(value, wait=False)
+                continue
             if kind in ("-c", "--cmd", "-k", "--key"):
                 label = value
                 if kind in ("-c", "--cmd"):

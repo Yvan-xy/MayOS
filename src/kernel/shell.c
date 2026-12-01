@@ -3,7 +3,7 @@
 #include <fs/fs.h>
 #include <fs/dir.h>
 #include <fs/file.h>
-#include <lib/debug.h>
+#include <lib/user/assert.h>  // the shell runs in ring 3: no kernel PANIC/ASSERT
 #include <lib/printk.h>
 #include <kernel/shell.h>
 #include <lib/user/syscall.h>
@@ -30,18 +30,22 @@ void print_prompt(void) {
     settextcolor(WHITE, BLACK);
 }
 
+#define KEY_CTRL_C 255    // TTY_INT from the keyboard driver
+
+/* Read one line into buf (at most count - 1 chars, NUL-terminated).
+ * Ctrl-L redraws, Ctrl-U clears the line, Ctrl-C drops it. */
 void readline(char* buf, int32_t count) {
     ASSERT(buf != NULL && count > 0);
     char* pos = buf;
-    while (read(FD_STDIN, pos, 1) != -1 && (pos - buf) < count) {
-        switch (*pos) {
+    while (read(FD_STDIN, pos, 1) != -1) {
+        switch ((uint8_t)*pos) {
         case '\n':
         case '\r':
             *pos = 0;
             putchar('\n');
             return;
         case '\b':
-            if (buf[0] != '\b') {
+            if (pos > buf) {    // nothing to erase at the start of the line
                 --pos;
                 putchar('\b');
             }
@@ -49,22 +53,30 @@ void readline(char* buf, int32_t count) {
 
         case 'l' - 'a':
             *pos = 0;
-            cls();
+            clear();            // syscall: ring 3 can't drive the VGA ports
             print_prompt();
             printf("%s", buf);
             break;
         case 'u' - 'a':
-            while (buf != pos) {
+            *pos = 0;
+            while (pos > buf) {
                 putchar('\b');
-                *(pos--) = 0;
+                *--pos = 0;
             }
             break;
+        case KEY_CTRL_C:
+            printf("^C\n");
+            buf[0] = 0;
+            return;
         default:
+            if (pos - buf >= count - 1) {   // full: keep room for the NUL
+                break;
+            }
             putchar(*pos);
             pos++;
         }
     }
-    printf("readline: can't find enter_key in the cmd_line, max num of char is 128\n");
+    *pos = 0;
 }
 
 // parse cmd_str with token ( split word ), save pointers to argv table
@@ -85,6 +97,10 @@ int32_t cmd_parse( char* cmd_str, char** argv, char token ) {
         if ( *next == 0 ) {
             break;
         }
+        // keep argv[MAX_ARG_NR - 1] for the NULL that ends argv (execv)
+        if ( argc >= MAX_ARG_NR - 1 ) {
+            return -1;
+        }
         argv[ argc ] = next;
 
         // find next token pos
@@ -95,11 +111,6 @@ int32_t cmd_parse( char* cmd_str, char** argv, char token ) {
         // set token as 0 to close the last word string
         if ( *next ) {
             *next++ = 0;
-        }
-
-        // arg number judge
-        if ( argc > MAX_ARG_NR ) {
-            return -1;
         }
         argc++;
     }
@@ -121,7 +132,10 @@ void my_shell(void) {
         argc = -1;
         argc = cmd_parse(cmd_line, argv, ' ');
         if (argc == -1) {
-            printf("num of arguments exceed %d\n", MAX_ARG_NR);
+            printf("num of arguments exceed %d\n", MAX_ARG_NR - 1);
+            continue;
+        }
+        if (argc == 0) {    // only spaces
             continue;
         }
 
@@ -146,13 +160,15 @@ void my_shell(void) {
             builtin_rm(argc, argv);
         } else {
             int32_t pid = fork();
-            if (pid) {
+            if (pid < 0) {
+                printf("my_shell: fork failed\n");
+            } else if (pid) {
                 /* parent process */
-                // while(1);
                 int32_t status;
                 int32_t child_pid = wait(&status);
                 if (child_pid == -1) {
-                    PANIC("my_shell: no child\n");
+                    printf("my_shell: wait failed\n");
+                    continue;
                 }
                 printf("child_pid %d, status: %d\n", child_pid, status);
             } else {
@@ -169,16 +185,16 @@ void my_shell(void) {
                         printf("my_shell: %s: is not a executable file\n", argv[0]);
                         exit(-1);
                     }
-                    execv(argv[0], argv);
+                    execv(argv[0], (const char**)argv);
+                    printf("my_shell: cannot execute %s\n", argv[0]);
+                    exit(-1);
                 }
-                // while(1);
             }
 #if 0
             printf("Command not found\n");
 #endif
         }
     }
-    PANIC("my_shell: should not be here");
 }
 
 
@@ -323,6 +339,10 @@ void builtin_ls( uint32_t argc, char** argv ) {
     if ( file_stat.st_filetype == FT_DIRECTORY ) {
         PDIR dir = opendir( pathname );
         PDIR_ENTRY dir_e = NULL;
+        if ( dir == NULL ) {
+            printf( "ls: cannot open directory %s\n", pathname );
+            return;
+        }
         char sub_pathname[ MAX_PATH_LEN ] = {0};
         uint32_t pathname_len = strlen( pathname );
         uint32_t last_char_idx = pathname_len - 1;

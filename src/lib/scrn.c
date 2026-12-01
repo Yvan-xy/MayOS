@@ -84,6 +84,9 @@ void putch(unsigned char c) {
 
     /* Handle a backspace, by moving the cursor back one space */
     if (c == 0x08) {
+        if (csr_x == 0 && csr_y == 0) {    // nothing before the first cell
+            return;
+        }
         if (csr_x != 0) {
             csr_x--;
         } else {
@@ -135,50 +138,22 @@ void putch(unsigned char c) {
 
 /* Uses the above routine to output a string... */
 void puts(char *text) {
-    int i;
-
-    for (i = 0; i < strlen(text); i++) {
-        putch(text[i]);
+    while (*text) {
+        putch(*text++);
     }
 }
 
-/* Print Int in hex */
+/* Print Int in hex, as 0x followed by 8 digits */
 void put_int(uint32_t num) {
-    int idx = 7;
-    uint16_t buf[9], head[11];
-    uint32_t ch = 0;
-    uint32_t mask = 0x0000000F;
-    unsigned att = attrib << 8;
-    for (int i = 0; i < 8 ; i++) {
-        ch = num & mask;
-
-        /* get each char */
-        while (ch > 0xf) {
-            ch >>= 4;
-        }
-
-        /* Check bigger than 0xa */
-        if (ch <= 9) {
-            ch += '0';
-        } else {
-            ch -= 10;
-            ch += 'A';
-        }
-
-        /* Set color attribute */
-        buf[idx] = att | ch;
-        idx--;
-        mask <<= 4;
+    char buf[11];
+    int i;
+    buf[0] = '0';
+    buf[1] = 'x';
+    for (i = 0; i < 8; i++) {
+        buf[2 + i] = "0123456789ABCDEF"[(num >> (28 - 4 * i)) & 0xf];
     }
-
-    /* Add hex format */
-    buf[8]  = att | 0;
-    head[0] = att | '0';
-    head[1] = att | 'x';
-
-    memcpy(head+2, buf, strlen(buf));
-    head[10] = buf[8];
-    puts(head);
+    buf[10] = 0;
+    puts(buf);
 }
 
 /* Sets the forecolor and backcolor that we will use */

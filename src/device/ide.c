@@ -373,9 +373,11 @@ static void partition_scan(PDISK hd, uint32_t ext_lba) {
                         l_no + 5); // logic partition index starts with 5
 
                 l_no++;
-                if (l_no >= MAXIMUM_LOGIC_PARTS_NUM) // now support
+                if (l_no >= MAXIMUM_LOGIC_PARTS_NUM) { // now support
                     // MAXIMUM_LOGIC_PARTS_NUM (i.e. 8)
+                    sys_free(bs);
                     return;
+                }
             }
         }
         p++;
@@ -404,7 +406,7 @@ void ide_init() {
     ASSERT(hd_cnt > 0);
     channel_cnt = DIV_ROUND_UP(hd_cnt, 2); // calc ide channels number because one ide channel contains two disks
     PIDE_CHANNEL channel;
-    uint8_t channel_no = 0, dev_no = 0;
+    uint8_t channel_no = 0, dev_no;
 
     list_init(&partition_list);
 
@@ -434,6 +436,7 @@ void ide_init() {
         // (which sema_up the semaphore and wake thread)
         sema_init(&channel->disk_done, 0);
         irq_install_handler(channel->irq_no - 32, disk_intr_handler);
+        dev_no = 0;     // was never reset, so a second channel's disks were skipped
         while (dev_no < 2) {
             PDISK hd = &channel->devices[dev_no];
             hd->my_channel = channel;

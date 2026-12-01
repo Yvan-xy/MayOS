@@ -5,6 +5,7 @@
 #include <lib/debug.h>
 #include <lib/printk.h>
 #include <dev/serial.h>
+#include <dev/console.h>
 #include <kernel/idt.h>
 #include <kernel/tss.h>
 #include <kernel/fork.h>
@@ -22,6 +23,12 @@ extern void _syscall();
 
 uint32_t sys_getpid(void) {
     return running_thread()->pid;
+}
+
+static void sys_clear(void) {
+    console_acquire();
+    cls();
+    console_release();
 }
 
 void init_all() {
@@ -44,8 +51,11 @@ void init_all() {
 
 void print_logo() {
     char buf[512] = {0};
-    uint32_t fd = sys_open("/logo.txt", O_RDONLY);
-    int size = sys_read(fd, buf, 204);
+    int32_t fd = sys_open("/logo.txt", O_RDONLY);
+    if (fd == -1) {
+        return;
+    }
+    sys_read(fd, buf, sizeof(buf) - 1);
     sys_close(fd);
     printk("%s", buf);
 }
@@ -58,8 +68,8 @@ void sys_init() {
     syscall_table[SYS_FREE]       = sys_free;
     syscall_table[SYS_FORK]       = sys_fork;
     syscall_table[SYS_READ]       = sys_read;
-    syscall_table[SYS_PUTCHAR]    = putch;
-    syscall_table[SYS_CLEAR]      = cls;
+    syscall_table[SYS_PUTCHAR]    = sys_putchar;
+    syscall_table[SYS_CLEAR]      = sys_clear;
     syscall_table[SYS_GETCWD]     = sys_getcwd;
     syscall_table[SYS_OPEN]       = sys_open;
     syscall_table[SYS_CLOSE]      = sys_close;
