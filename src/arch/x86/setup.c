@@ -1,4 +1,4 @@
-/* i386 entry from the BIOS boot loader (boot/loader.s): turn what the
+/* i386 entry from the BIOS boot loader (arch/x86/boot/loader.s): turn what the
  * loader found into the generic boot_info, then start the kernel. Also the
  * arch's start-up hooks (kernel/arch.h). */
 #include <system.h>
@@ -11,7 +11,7 @@
 #include <kernel/arch.h>
 #include <kernel/boot_info.h>
 
-/* What boot/loader.s passes (boot/include/boot.s). */
+/* What boot/loader.s passes (boot/include/boot.s, both under arch/x86). */
 #define LOADER_INFO_MAGIC 0x544f4f42      // "BOOT"
 
 struct loader_info {

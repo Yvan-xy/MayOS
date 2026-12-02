@@ -1,6 +1,6 @@
 /* Kernel linker script.
  *
- * boot/loader.s copies build/kernel.bin (a flat image of this ELF, made with
+ * boot/loader.s copies build/x86/kernel.bin (a flat image of this ELF, made with
  * objcopy) to physical 0x1500 and jumps to virtual 0xc0001500. start.o is
  * linked first, so __start is the first byte of .text.
  */

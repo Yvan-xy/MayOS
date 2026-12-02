@@ -1,9 +1,16 @@
 #!/usr/bin/env python3
 """Boot MayOS in QEMU without a display, type shell commands, check the output.
 
-The kernel mirrors its console to COM1, which QEMU connects to our stdout pipe.
-Keystrokes go through the QEMU monitor's sendkey command, so they reach the
-kernel through the real PS/2 keyboard driver.
+The kernel's console goes to the first serial port, which QEMU connects to
+our stdout pipe. Keystrokes reach the kernel one of two ways (--input):
+
+  monitor   the QEMU monitor's sendkey command, through the PS/2 keyboard
+            driver (x86, whose console input is the keyboard)
+  serial    written to the serial port, i.e. QEMU's stdin (machines whose
+            console is the serial port, such as aarch64)
+
+Keys are given in QEMU's sendkey names (a, ret, backspace, ctrl-c, ...) in
+both modes.
 
 Steps are given in order on the command line:
 
@@ -65,13 +72,28 @@ def key_name(ch):
     raise ValueError(f"no key mapping for {ch!r}")
 
 
+SERIAL_KEYS = {"ret": "\r", "spc": " ", "backspace": "\x7f", "tab": "\t", "esc": "\x1b"}
+
+
+def serial_bytes(key):
+    """What a terminal sends for a QEMU key name."""
+    if key in SERIAL_KEYS:
+        return SERIAL_KEYS[key]
+    if key.startswith("ctrl-") and len(key) == 6:
+        return chr(ord(key[5]) & 0x1f)
+    if len(key) == 1:
+        return key
+    raise ValueError(f"no serial mapping for key {key!r}")
+
+
 class Failure(Exception):
     pass
 
 
 class Session:
-    def __init__(self, qemu_cmd, log_path, timeout):
+    def __init__(self, qemu_cmd, log_path, timeout, input_mode="monitor"):
         self.timeout = timeout
+        self.serial_input = input_mode == "serial"
         self.tmpdir = tempfile.mkdtemp(prefix="mayos-")
         mon_path = os.path.join(self.tmpdir, "monitor.sock")
         cmd = shlex.split(qemu_cmd) + [
@@ -80,8 +102,8 @@ class Session:
             "-monitor", f"unix:{mon_path},server=on,wait=off",
         ]
         self.proc = subprocess.Popen(
-            cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT)
+            cmd, stdin=subprocess.PIPE if self.serial_input else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         self.buf = ""
         self.pos = 0
         self.pending = ""   # an escape sequence cut off at the end of a read
@@ -163,15 +185,20 @@ class Session:
         out += BOOT_DONE + self.wait_for(PROMPT_END)
         return out
 
+    def _send_key(self, key):
+        if self.serial_input:
+            os.write(self.proc.stdin.fileno(), serial_bytes(key).encode("latin-1"))
+        else:
+            self.mon.sendall(f"sendkey {key}\n".encode())
+            self._drain_monitor()
+
     def type_line(self, line):
         for ch in line + "\n":
-            self.mon.sendall(f"sendkey {key_name(ch)}\n".encode())
-            self._drain_monitor()
+            self._send_key(key_name(ch))
             time.sleep(0.03)
 
     def press(self, key, wait=True):
-        self.mon.sendall(f"sendkey {key}\n".encode())
-        self._drain_monitor()
+        self._send_key(key)
         if not wait:
             time.sleep(0.05)
             return None
@@ -208,6 +235,8 @@ def main():
     p.add_argument("--qemu", required=True, help="QEMU command line (without display/serial/monitor)")
     p.add_argument("--log", help="write the console transcript here")
     p.add_argument("--timeout", type=float, default=120, help="seconds to wait for each step")
+    p.add_argument("--input", choices=["monitor", "serial"], default="monitor",
+                   help="how keys reach the kernel (see above)")
     p.add_argument("-c", "--cmd", action=StepAction, dest="steps", help="shell command to type")
     p.add_argument("-k", "--key", action=StepAction, dest="steps", help="QEMU key to press")
     p.add_argument("-K", "--key-nowait", action=StepAction, dest="steps",
@@ -216,7 +245,7 @@ def main():
     p.add_argument("-n", "--not-expect", action=StepAction, dest="steps", help="regex the output must not match")
     args = p.parse_args()
 
-    session = Session(args.qemu, args.log, args.timeout)
+    session = Session(args.qemu, args.log, args.timeout, args.input)
     failures = []
     try:
         output = session.wait_for_boot()
