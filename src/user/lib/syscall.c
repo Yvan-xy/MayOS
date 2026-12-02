@@ -1,37 +1,15 @@
-/* System call wrappers: number in eax, arguments in ebx, ecx, edx,
- * int $0x80, result in eax. */
+/* System call wrappers, on top of the arch's __syscall3 (syscall_arch.h). */
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <syscall_arch.h>
 #include <mayos/syscall.h>
 
-#define _syscall0(NUMBER) ({                                                \
-    intptr_t retval;                                                        \
-    asm volatile("int $0x80" : "=a"(retval) : "a"(NUMBER) : "memory");      \
-    retval;                                                                 \
-})
-
-#define _syscall1(NUMBER, ARG1) ({                                          \
-    intptr_t retval;                                                        \
-    asm volatile("int $0x80" : "=a"(retval)                                 \
-                 : "a"(NUMBER), "b"(ARG1) : "memory");                      \
-    retval;                                                                 \
-})
-
-#define _syscall2(NUMBER, ARG1, ARG2) ({                                    \
-    intptr_t retval;                                                        \
-    asm volatile("int $0x80" : "=a"(retval)                                 \
-                 : "a"(NUMBER), "b"(ARG1), "c"(ARG2) : "memory");           \
-    retval;                                                                 \
-})
-
-#define _syscall3(NUMBER, ARG1, ARG2, ARG3) ({                              \
-    intptr_t retval;                                                        \
-    asm volatile("int $0x80" : "=a"(retval)                                 \
-                 : "a"(NUMBER), "b"(ARG1), "c"(ARG2), "d"(ARG3) : "memory"); \
-    retval;                                                                 \
-})
+#define _syscall0(NR)               __syscall3(NR, 0, 0, 0)
+#define _syscall1(NR, A)            __syscall3(NR, (intptr_t)(A), 0, 0)
+#define _syscall2(NR, A, B)         __syscall3(NR, (intptr_t)(A), (intptr_t)(B), 0)
+#define _syscall3(NR, A, B, C)      __syscall3(NR, (intptr_t)(A), (intptr_t)(B), (intptr_t)(C))
 
 // processes
 

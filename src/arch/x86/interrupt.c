@@ -1,13 +1,17 @@
-#include <stdio.h>
+#include <system.h>
+#include <arch/io.h>
+#include <lib/debug.h>
 #include <lib/printk.h>
 #include <arch/idt.h>
+#include <arch/segment.h>
+#include <dev/console.h>
 #include <kernel/exit.h>
 #include <kernel/thread.h>
 #include <kernel/interrupt.h>
 
 /* This array is actually an array of function pointers. We use
 *  this to handle custom IRQ handlers for a given IRQ */
-static void *irq_routines[16] = {
+static irq_handler_fn* irq_routines[16] = {
     0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0
 };
@@ -92,24 +96,18 @@ void fault_handler(struct regs *r) {
     puts(buf);
     sprintf(buf, "  task=%s pid=%d\n", cur->name, cur->pid);
     puts(buf);
-    for (;;) {
-        __asm__ __volatile__ ("cli; hlt");
-    }
+    arch_halt();
 }
 
 
 
-/* This installs a custom IRQ handler for the given IRQ */
-void irq_install_handler(int irq, void (*handler)(struct regs *r)) {
+/* Every PIC line is unmasked (irq_remap): registering is all it takes. */
+void irq_register(uint32_t irq, irq_handler_fn* handler) {
+    ASSERT(irq < 16);
     irq_routines[irq] = handler;
 }
 
-/* This clears the handler for a given IRQ */
-void irq_uninstall_handler(int irq) {
-    irq_routines[irq] = 0;
-}
-
-void pic_init(void) {
+static void pic_init(void) {
     outportb(0x20, 0x11);   // Master ICW1, cascade
     outportb(0xA0, 0x11);   // Slave  ICW1  cascade
 }
@@ -122,7 +120,7 @@ void pic_init(void) {
 *  Interrupt Controller (PICs - also called the 8259's) in
 *  order to make IRQ0 to 15 be remapped to IDT entries 32 to
 *  47 */
-void irq_remap(void) {
+static void irq_remap(void) {
     pic_init();             // Init the PIC
 
     outportb(0x21, 0x20);   // Master ICW2, set begin interrupt number 32
@@ -168,8 +166,7 @@ void irq_install() {
 
 
 void irq_handler(struct regs *r) {
-    /* This is a blank function pointer */
-    void (*handler)(struct regs *r);
+    irq_handler_fn* handler;
 
     /* Find out if we have a custom handler to run for this
     *  IRQ, and then finally, run it */
@@ -189,41 +186,9 @@ void irq_handler(struct regs *r) {
     }
     outportb(0x20, 0x20);
 
-    int idx = r->int_no - 32;
+    uint32_t idx = r->int_no - 32;
     handler = irq_routines[idx];
     if (handler) {
-        handler(r);
+        handler(idx);
     }
 }
-
-/* Open interrupt flag. Return old status. */
-INTR_STATUS open_intr() {
-    INTR_STATUS old_status;
-    old_status = get_intr_status();
-    if (old_status == INTR_OFF) {
-        __asm__ __volatile__ ("sti");
-    }
-    return old_status;
-}
-
-/* Close interrupt flag. Return old status. */
-INTR_STATUS close_intr() {
-    INTR_STATUS old_status;
-    old_status = get_intr_status();
-    if (get_intr_status() == INTR_ON) {
-        __asm__ __volatile__ ("cli" : : : "memory");
-    }
-    return old_status;
-}
-
-/* Set interrupt flag, return old status. */
-INTR_STATUS set_intr_status(INTR_STATUS status) {
-    return (status & INTR_ON) ? open_intr() : close_intr();
-}
-
-/* Get current interrupt status. */
-INTR_STATUS get_intr_status() {
-    uint32_t eflages = 0;
-    GET_EFALGS(eflages);
-    return (EFLAG_IF & eflages) ? INTR_ON : INTR_OFF;
-};

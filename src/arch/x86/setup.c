@@ -1,9 +1,14 @@
 /* i386 entry from the BIOS boot loader (boot/loader.s): turn what the
- * loader found into the generic boot_info, then start the kernel. */
+ * loader found into the generic boot_info, then start the kernel. Also the
+ * arch's start-up hooks (kernel/arch.h). */
 #include <system.h>
 #include <lib/debug.h>
-#include <dev/serial.h>
+#include <dev/pc.h>
+#include <dev/ide.h>
+#include <arch/gdt.h>
+#include <arch/idt.h>
 #include <arch/paging.h>
+#include <kernel/arch.h>
 #include <kernel/boot_info.h>
 
 /* What boot/loader.s passes (boot/include/boot.s). */
@@ -23,8 +28,8 @@ void x86_main(uint32_t loader_info_phys) {
     // keep a copy: the loader's memory isn't ours to keep
     struct loader_info info = *(struct loader_info*)phys_to_virt(loader_info_phys);
 
-    serial_init();
-    init_video();
+    uart8250_init();    // console outputs, so a panic from here on is seen
+    vga_init();
     if (info.magic != LOADER_INFO_MAGIC) {
         PANIC("x86_main: the boot loader passed no boot info");
     }
@@ -41,4 +46,15 @@ void x86_main(uint32_t loader_info_phys) {
     boot_info.disk_count = info.disk_count;
 
     kernel_main();
+}
+
+void arch_init(void) {
+    gdt_init();
+    idt_install();      // exceptions, the PIC's IRQs, int 0x80
+}
+
+void arch_init_devices(void) {
+    pit_init();
+    keyboard_init();
+    ide_init(boot_info.disk_count);
 }

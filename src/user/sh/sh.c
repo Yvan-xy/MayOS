@@ -76,7 +76,7 @@ static void print_prompt(void) {
            C_MAGENTA "%s" C_RED " >> " C_RESET, cwd_cache);
 }
 
-#define KEY_CTRL_C 255    // TTY_INT from the keyboard driver
+#define CTRL(c) ((c) & 0x1f)     // the ASCII code of Ctrl-c
 
 /* Read one line into buf (at most count - 1 chars, NUL-terminated).
  * Ctrl-L redraws, Ctrl-U clears the line, Ctrl-C drops it. */
@@ -97,20 +97,20 @@ static void readline(char* buf, int32_t count) {
             }
             break;
 
-        case 'l' - 'a':
+        case CTRL('l'):
             *pos = 0;
             clear();            // syscall: ring 3 can't drive the VGA ports
             print_prompt();
             printf("%s", buf);
             break;
-        case 'u' - 'a':
+        case CTRL('u'):
             *pos = 0;
             while (pos > buf) {
                 putchar('\b');
                 *--pos = 0;
             }
             break;
-        case KEY_CTRL_C:
+        case CTRL('c'):
             printf("^C\n");
             buf[0] = 0;
             return;

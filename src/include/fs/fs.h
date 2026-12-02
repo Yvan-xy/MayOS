@@ -1,12 +1,14 @@
 #ifndef MAY_FS_FS_H
 #define MAY_FS_FS_H
 
-#include <dev/ide.h>
+#include <system.h>
+#include <dev/block.h>
+#include <kernel/memory.h>
+#include <kernel/thread.h>
 #include <mayos/fs.h>    // the definitions user programs share
 
 #define MAX_FILES_PER_PART  4096         // maximum file number of each partition
 #define BITS_PER_SECTOR     4096         // BITS_PER_SECTOR
-#define SECTOR_SIZE         512          // sector size
 #define BLOCK_SIZE          SECTOR_SIZE  // block size
 #define FS_MAGIC            0x19590319   // ...18 was the old 76-byte inode layout
 

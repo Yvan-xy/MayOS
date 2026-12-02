@@ -1,18 +1,27 @@
-#include <lib/scrn.h>
+/* VGA text mode (80x25 at physical 0xb8000) as a console output. It
+ * understands the ANSI escape sequences the kernel and user programs print:
+ * ESC [ ... m (colours, SGR), ESC [ 2 J (clear) and ESC [ H (cursor home). */
 #include <system.h>
-#include <dev/serial.h>
+#include <arch/io.h>
+#include <kernel/mmu.h>
+#include <dev/console.h>
+#include <dev/pc.h>
 
-/* These define our textpointer, our background and foreground
- *  colors (attributes), and x and y cursor coordinates */
-unsigned short *textmemptr;
+
+enum COLOR {
+    BLACK, BLUE, GREEN, CYAN, RED, MAGENTA, BROWN, LIGHT_GREY,
+    DARK_GREY, LIGHT_BLUE, LIGHT_GREEN, LIGHT_CYAN, LIGHT_RED,
+    LIGHT_MAGENTA, LIGHT_BROWN, WHITE
+};
+
+static unsigned short* textmemptr;
 #define DEFAULT_ATTRIB 0x0F     // white on black
-int attrib = DEFAULT_ATTRIB;
-int csr_x = 0, csr_y = 0;
+static int attrib = DEFAULT_ATTRIB;
+static int csr_x = 0, csr_y = 0;
 
-/* ANSI escape sequences, so user programs can set colours with printf:
- * ESC [ n;n... m (SGR) sets the attribute; any other ESC [ ... sequence is
- * swallowed. Supported: 0 reset, 1 bright, 30-37/90-97 foreground,
- * 39 default foreground, 40-47 background, 49 default background. */
+/* Supported in SGR: 0 reset, 1 bright, 30-37/90-97 foreground, 39 default
+ * foreground, 40-47 background, 49 default background. Other ESC [ ...
+ * sequences are swallowed. */
 #define ESC_MAX_PARAMS 4
 static enum { ESC_NONE, ESC_START, ESC_PARAMS } esc_state = ESC_NONE;
 static int esc_params[ESC_MAX_PARAMS];
@@ -22,6 +31,9 @@ static int esc_nparams;
 static const uint8_t ansi_to_vga[8] = {
     BLACK, RED, GREEN, BROWN, BLUE, MAGENTA, CYAN, LIGHT_GREY
 };
+
+static void vga_clear(void);
+static void move_csr(void);
 
 static void apply_sgr(void) {
     int i;
@@ -73,6 +85,11 @@ static bool handle_escape(unsigned char c) {
         } else if (c >= 0x40 && c <= 0x7e) {    // final byte
             if (c == 'm') {
                 apply_sgr();
+            } else if (c == 'J' && esc_params[0] == 2) {
+                vga_clear();
+            } else if (c == 'H') {
+                csr_x = csr_y = 0;
+                move_csr();
             }
             esc_state = ESC_NONE;
         } else {
@@ -88,7 +105,7 @@ static bool handle_escape(unsigned char c) {
 }
 
 /* Scrolls the screen */
-void scroll(void) {
+static void scroll(void) {
     unsigned blank, temp;
 
     /* A blank is defined as a space... we need to give it
@@ -112,7 +129,7 @@ void scroll(void) {
 
 /* Updates the hardware cursor: the little blinking line
  *  on the screen under the last character pressed! */
-void move_csr(void) {
+static void move_csr(void) {
     unsigned temp;
 
     /* The equation for finding the index in a linear
@@ -133,8 +150,8 @@ void move_csr(void) {
     outportb(0x3D5, temp);
 }
 
-/* Clears the screen */
-void cls() {
+/* Clears the screen (the cursor stays) */
+static void vga_clear(void) {
     unsigned blank;
     int i;
 
@@ -146,20 +163,14 @@ void cls() {
      *  color */
     for (i = 0; i < 25; i++)
         memsetw(textmemptr + i * 80, blank, 80);
-
-    /* Update out virtual cursor, and then move the
-     *  hardware cursor */
-    csr_x = 0;
-    csr_y = 0;
-    move_csr();
 }
 
 /* Puts a single character on the screen */
-void putch(unsigned char c) {
+static void vga_putc(char ch) {
+    unsigned char c = ch;
     unsigned short *where;
-    unsigned att = attrib << 8;
+    unsigned att;
 
-    serial_putc(c);
     if (handle_escape(c)) {
         return;
     }
@@ -219,35 +230,10 @@ void putch(unsigned char c) {
     move_csr();
 }
 
-/* Uses the above routine to output a string... */
-void puts(const char *text) {
-    while (*text) {
-        putch(*text++);
-    }
-}
-
-/* Print Int in hex, as 0x followed by 8 digits */
-void put_int(uint32_t num) {
-    char buf[11];
-    int i;
-    buf[0] = '0';
-    buf[1] = 'x';
-    for (i = 0; i < 8; i++) {
-        buf[2 + i] = "0123456789ABCDEF"[(num >> (28 - 4 * i)) & 0xf];
-    }
-    buf[10] = 0;
-    puts(buf);
-}
-
-/* Sets the forecolor and backcolor that we will use */
-void settextcolor(unsigned char forecolor, unsigned char backcolor) {
-    /* Top 4 bytes are the background, bottom 4 bytes
-     *  are the foreground color */
-    attrib = (backcolor << 4) | (forecolor & 0x0F);
-}
-
-/* Sets our text-mode VGA pointer, then clears the screen for us */
-void init_video(void) {
-    textmemptr = (unsigned short *)0xC00B8000;
-    cls();
+void vga_init(void) {
+    textmemptr = phys_to_virt(0xb8000);
+    vga_clear();
+    csr_x = csr_y = 0;
+    move_csr();
+    console_register(vga_putc);
 }

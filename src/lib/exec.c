@@ -10,24 +10,25 @@
 #define MAX_PHNUM       64          // program headers we accept
 
 #define ET_EXEC         2
-#define EM_386          3
 
+/* ELF magic, the arch's class, little endian, current version. */
+static const char ELF_IDENT[7] = {0x7f, 'E', 'L', 'F', ELF_CLASS, 1, 1};
 
-/* ELF magic, 32-bit class, little endian, current version. */
-static const char ELF_IDENT[7] = {0x7f, 'E', 'L', 'F', 1, 1, 1};
-
-static bool elf_header_ok(const Elf32_Ehdr* h) {
+static bool elf_header_ok(const Elf_Ehdr* h) {
     return memcmp(h->e_ident, ELF_IDENT, sizeof(ELF_IDENT)) == 0
            && h->e_type == ET_EXEC
-           && h->e_machine == EM_386
+           && h->e_machine == ELF_MACHINE
            && h->e_version == 1
            && h->e_phnum <= MAX_PHNUM
-           && h->e_phentsize == sizeof(Elf32_Phdr);
+           && h->e_phentsize == sizeof(Elf_Phdr);
 }
 
 /* A loadable segment must fit in user space below the stack page. */
-static bool segment_ok(const Elf32_Phdr* ph) {
+static bool segment_ok(const Elf_Phdr* ph) {
     uintptr_t end = ph->p_vaddr + ph->p_memsz;
+    if (ph->p_vaddr >= USER_SPACE_END || ph->p_memsz >= USER_SPACE_END) {
+        return false;   // also keeps the 64-bit fields within uintptr_t
+    }
     return ph->p_filesz <= ph->p_memsz
            && ph->p_vaddr >= USER_VADDR_START
            && end >= ph->p_vaddr                    // no overflow
@@ -36,7 +37,7 @@ static bool segment_ok(const Elf32_Phdr* ph) {
 
 /* Map [p_vaddr, p_vaddr + p_memsz) and fill it: p_filesz bytes from the
  * file, then zeros (.bss). */
-static bool segment_load(int32_t fd, const Elf32_Phdr* ph) {
+static bool segment_load(int32_t fd, const Elf_Phdr* ph) {
     struct task_struct* cur = running_thread();
     uintptr_t page = ph->p_vaddr & ~(uintptr_t)(PG_SIZE - 1);
     uintptr_t end = ph->p_vaddr + ph->p_memsz;
@@ -51,7 +52,8 @@ static bool segment_load(int32_t fd, const Elf32_Phdr* ph) {
     if (ph->p_filesz == 0) {
         return true;
     }
-    if (sys_lseek(fd, ph->p_offset, SEEK_SET) != (int32_t)ph->p_offset) {
+    if (ph->p_offset > 0x7fffffff
+            || sys_lseek(fd, ph->p_offset, SEEK_SET) != (int32_t)ph->p_offset) {
         return false;
     }
     return sys_read(fd, (void*)(uintptr_t)ph->p_vaddr, ph->p_filesz) == (int32_t)ph->p_filesz;
@@ -63,10 +65,10 @@ static bool segment_load(int32_t fd, const Elf32_Phdr* ph) {
 /* Replace the current process's image with the ELF file at pathname.
  * Everything is checked before the old image is touched.
  * Returns the entry point, LOAD_REJECTED or LOAD_BROKEN. */
-static int32_t load(const char* pathname) {
-    Elf32_Ehdr elf_header;
-    Elf32_Phdr* phdrs = NULL;
-    int32_t ret = LOAD_REJECTED;
+static intptr_t load(const char* pathname) {
+    Elf_Ehdr elf_header;
+    Elf_Phdr* phdrs = NULL;
+    intptr_t ret = LOAD_REJECTED;
     uint32_t i;
 
     int32_t fd = sys_open(pathname, O_RDONLY);
@@ -74,20 +76,21 @@ static int32_t load(const char* pathname) {
         return LOAD_REJECTED;
     }
 
-    if (sys_read(fd, &elf_header, sizeof(Elf32_Ehdr)) != sizeof(Elf32_Ehdr)
+    if (sys_read(fd, &elf_header, sizeof(Elf_Ehdr)) != sizeof(Elf_Ehdr)
             || !elf_header_ok(&elf_header)) {
         printk("exec: %s is not an executable\n", pathname);
         goto out;
     }
 
     /* Read and check all program headers first. */
-    uint32_t ph_bytes = elf_header.e_phnum * sizeof(Elf32_Phdr);
+    uint32_t ph_bytes = elf_header.e_phnum * sizeof(Elf_Phdr);
     phdrs = kmalloc(ph_bytes > 0 ? ph_bytes : 1);
     if (phdrs == NULL) {
         goto out;
     }
     if (ph_bytes > 0
-            && (sys_lseek(fd, elf_header.e_phoff, SEEK_SET) != (int32_t)elf_header.e_phoff
+            && (elf_header.e_phoff > 0x7fffffff
+                || sys_lseek(fd, elf_header.e_phoff, SEEK_SET) != (int32_t)elf_header.e_phoff
                 || sys_read(fd, phdrs, ph_bytes) != (int32_t)ph_bytes)) {
         printk("exec: %s: can't read program headers\n", pathname);
         goto out;
@@ -98,7 +101,7 @@ static int32_t load(const char* pathname) {
             continue;
         }
         if (!segment_ok(&phdrs[i])) {
-            printk("exec: %s: bad segment at 0x%x\n", pathname, phdrs[i].p_vaddr);
+            printk("exec: %s: bad segment at %p\n", pathname, (void*)(uintptr_t)phdrs[i].p_vaddr);
             goto out;
         }
         uintptr_t seg_end = phdrs[i].p_vaddr + phdrs[i].p_memsz;
@@ -119,11 +122,11 @@ static int32_t load(const char* pathname) {
 
     for (i = 0; i < elf_header.e_phnum; i++) {
         if (phdrs[i].p_type == PT_LOAD && !segment_load(fd, &phdrs[i])) {
-            printk("exec: %s: can't load segment at 0x%x\n", pathname, phdrs[i].p_vaddr);
+            printk("exec: %s: can't load segment at %p\n", pathname, (void*)(uintptr_t)phdrs[i].p_vaddr);
             goto out;
         }
     }
-    ret = elf_header.e_entry;
+    ret = (intptr_t)elf_header.e_entry;
 
 out:
     kfree(phdrs);
@@ -140,14 +143,14 @@ static int32_t build_args(const char* argv[], uint32_t argc, char* kbuf) {
     for (i = 0; i < argc; i++) {
         str_bytes += strlen(argv[i]) + 1;
     }
-    uint32_t array_bytes = (argc + 1) * sizeof(uint32_t);
+    uint32_t array_bytes = (argc + 1) * sizeof(uintptr_t);
     uint32_t size = DIV_ROUND_UP(array_bytes + str_bytes, 16) * 16;
     if (size > MAX_ARG_BYTES) {
         return -1;
     }
 
-    uint32_t user_base = USER_STACK_TOP - size;
-    uint32_t* uargv = (uint32_t*)kbuf;
+    uintptr_t user_base = USER_STACK_TOP - size;
+    uintptr_t* uargv = (uintptr_t*)kbuf;
     char* p = kbuf + array_bytes;
     for (i = 0; i < argc; i++) {
         uint32_t len = strlen(argv[i]) + 1;
@@ -193,7 +196,7 @@ int32_t sys_execv(const char* path, const char* argv[]) {
     memcpy(name, base, name_len);
     name[name_len] = 0;
 
-    int32_t entry_point = load(kpath);
+    intptr_t entry_point = load(kpath);
     kfree(kpath);
     if (entry_point == LOAD_REJECTED) {
         kfree(kbuf);
@@ -213,10 +216,10 @@ int32_t sys_execv(const char* path, const char* argv[]) {
         sys_exit(-1);
     }
     memset((void*)USER_STACK_PAGE, 0, PG_SIZE);
-    uint32_t user_argv = USER_STACK_TOP - args_size;
+    uintptr_t user_argv = USER_STACK_TOP - args_size;
     memcpy((void*)user_argv, kbuf, args_size);
     kfree(kbuf);
 
     // the stack starts right below argv
-    arch_return_to_user(cur, entry_point, user_argv, argc, user_argv);
+    arch_return_to_user(cur, (uintptr_t)entry_point, user_argv, argc, user_argv);
 }

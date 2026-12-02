@@ -1,7 +1,6 @@
 #include <arch/idt.h>
+#include <arch/segment.h>
 #include <lib/printk.h>
-#include <mayos/syscall.h>
-#include <kernel/syscall.h>
 #include <kernel/interrupt.h>
 
 /* Declare an IDT of 256 entries. Although we will only use the
@@ -80,7 +79,7 @@ void isrs_install() {
 }
 
 /* int 0x80: a DPL 3 trap gate, so user mode can raise it (start.s _syscall
- * dispatches through syscall_table) and interrupts stay enabled. */
+ * calls syscall_dispatch) and interrupts stay enabled. */
 void idt_install_syscall_gate(void) {
     extern void _syscall(void);
     idt_set_gate(ISR_SYSCALL, (unsigned)_syscall, SELECTOR_K_CODE, 0xEF);
@@ -106,12 +105,6 @@ void idt_install() {
     /* Init IRQS */
     irq_install();
 
-    /* Syscall ISR Init */
-    syscall_init();
-
-    // Install time interrupt 0x32
-    timer_init();
-
-    // Install keyboard device
-    keyboard_init();
+    /* int 0x80 */
+    idt_install_syscall_gate();
 }

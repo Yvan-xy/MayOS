@@ -1,6 +1,8 @@
 /* i386 thread and trap-frame setup; see arch/context.h. */
 #include <system.h>
 #include <arch/context.h>
+#include <arch/regs.h>
+#include <arch/segment.h>
 #include <kernel/thread.h>
 
 extern void intr_exit(void);
@@ -57,8 +59,8 @@ void arch_init_user_frame(struct task_struct* t) {
     frame->ss = SELECTOR_U_DATA;
 }
 
-void arch_return_to_user(struct task_struct* t, uint32_t entry, uint32_t user_sp,
-                         uint32_t argc, uint32_t argv) {
+void arch_return_to_user(struct task_struct* t, uintptr_t entry, uintptr_t user_sp,
+                         uintptr_t argc, uintptr_t argv) {
     struct regs* frame = trap_frame(t);
     frame->eax = frame->edx = 0;
     frame->esi = frame->edi = frame->ebp = 0;

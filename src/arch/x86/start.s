@@ -158,8 +158,7 @@ intr_exit:
     iret
 
 
-extern syscall_table
-extern syscall_count
+extern syscall_dispatch
 global _syscall
 _syscall:
     push 0
@@ -173,28 +172,24 @@ syscall_stub:
     push fs
     push gs
 
-    push edx    ; push arguments 3
-    push ecx    ; push arguments 2
-    push ebx    ; push arguments 1
+    ; syscall_dispatch(eax, ebx, ecx, edx)
+    push edx
+    push ecx
+    push ebx
+    push eax
 
     ; user mode may have loaded anything (even null) into ds/es: use the
-    ; kernel's (ebx is free, its value was pushed as argument 1)
+    ; kernel's (ebx is free, its value was pushed as an argument)
     mov bx, 0x10
     mov ds, bx
     mov es, bx
     mov fs, bx
     mov gs, bx
 
-    cmp eax, [syscall_count]        ; eax comes from user mode: bounds-check it
-    jae .bad_syscall
-    call [syscall_table + eax * 4]  ; Call int function
-.done:
-    add esp, 12                     ; Get through ebx, ecx, edx
-    mov [esp + 11*4], eax           ; gs,fs,ex,ds,edi,esi,ebp,esp,ebx,edx,ecx
+    call syscall_dispatch
+    add esp, 16
+    mov [esp + 11*4], eax           ; the frame's eax: gs,fs,es,ds,edi,esi,ebp,esp,ebx,edx,ecx,eax
     jmp intr_exit
-.bad_syscall:
-    mov eax, -1
-    jmp .done
 
 
 global switch_to

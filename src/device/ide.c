@@ -1,11 +1,13 @@
+/* ATA disks in PIO mode, one sector per interrupt. */
 #include <dev/ide.h>
-#include <arch/idt.h>
+#include <arch/io.h>
 #include <lib/sync.h>
 #include <lib/debug.h>
 #include <kernel/memory.h>
 #include <system.h>
 #include <lib/printk.h>
 #include <dev/console.h>
+#include <kernel/timer.h>
 #include <kernel/interrupt.h>
 
 // ports of disk regs
@@ -42,48 +44,11 @@
 // now support 80M disk, you can change it
 #define max_lba ((80 * 1024 * 1024 / 512) - 1)
 
-uint8_t channel_cnt;     // channel number of all disks
-IDE_CHANNEL channels[2]; // two ide channels
-
-// extend partition stated lba, inited by partition_scan
-int32_t ext_lba_base = 0;
-
-// disk primary partition and logic partition index
-uint8_t p_no = 0, l_no = 0;
-
-// partition list
-list partition_list;
-
-/*------------------ partition structure define -------------------------------
- */
-// partition_table struct (16byte)
-typedef struct _PARTITION_TABLE_ENREY {
-    uint8_t bootable;       // bootable
-    uint8_t start_head;     // start head index
-    uint8_t start_sector;   // start sector index
-    uint8_t start_cylinder; // start cylinder index
-    uint8_t partition_type; // partition(fs) type
-    uint8_t end_head;       // end head index
-    uint8_t end_sector;     // end sector index
-    uint8_t end_cylinder;   // end cylinder index
-
-    uint32_t start_lba;  // started lba of this sector
-    uint32_t sector_cnt; // sector number of this sector
-} __attribute__((packed)) partition_table_entry, PARTITION_TABLE_ENREY,
-*PPARTITION_TABLE_ENREY; // pack struct to ensure 16byte size
-
-// boot_sector (store mbr/ebr)
-typedef struct _BOOT_SECTOR {
-    uint8_t other[446];                       // boot code
-    PARTITION_TABLE_ENREY partition_table[4]; // four partition_tables, 64bytes
-    uint16_t signature;                       // boot sector ends with 0x55,0xaa
-} __attribute__((packed)) boot_sector, BOOT_SECTOR, *PBOOT_SECTOR;
-/*-----------------------------------------------------------------------------
- */
-
+static uint8_t channel_cnt;     // channel number of all disks
+static IDE_CHANNEL channels[2]; // two ide channels
 
 // select disk to read/write
-static void select_disk(disk* hd) {
+static void select_disk(PIDE_DISK hd) {
     uint8_t reg_device = BIT_DEV_MBS | BIT_DEV_LBA;
     if (hd->dev_no == 1) { // if slave: set DEV bit as 1
         reg_device |= BIT_DEV_DEV;
@@ -93,7 +58,7 @@ static void select_disk(disk* hd) {
 }
 
 // write control reg with started LBA and number of sector
-static void select_sector(PDISK hd, uint32_t lba, uint8_t sec_cnt) {
+static void select_sector(PIDE_DISK hd, uint32_t lba, uint8_t sec_cnt) {
     ASSERT(lba <= max_lba);
     PIDE_CHANNEL channel = hd->my_channel;
 
@@ -121,7 +86,7 @@ static void cmd_out(PIDE_CHANNEL channel, uint8_t cmd) {
 }
 
 // read sec_cnt sectors data to buf
-static void read_from_sector(PDISK hd, void *buf, uint8_t sec_cnt) {
+static void read_from_sector(PIDE_DISK hd, void *buf, uint8_t sec_cnt) {
     uint32_t size_in_byte;
     // change sector size to word size
     if (sec_cnt == 0) {
@@ -134,7 +99,7 @@ static void read_from_sector(PDISK hd, void *buf, uint8_t sec_cnt) {
 }
 
 // write sec_cnt sectors data to disk
-static void write_to_sector(PDISK hd, void *buf, uint8_t sec_cnt) {
+static void write_to_sector(PIDE_DISK hd, const void *buf, uint8_t sec_cnt) {
     uint32_t size_in_byte;
     // change sector size to word size
     if (sec_cnt == 0) {
@@ -147,7 +112,7 @@ static void write_to_sector(PDISK hd, void *buf, uint8_t sec_cnt) {
 }
 
 // wait while disk is busy, maximum 30s totally
-static bool busy_wait(PDISK hd) {
+static bool busy_wait(PIDE_DISK hd) {
     PIDE_CHANNEL channel = hd->my_channel;
     // as ATA book says:All actions required in this state shall be completed
     // within 31 s
@@ -163,7 +128,8 @@ static bool busy_wait(PDISK hd) {
 }
 
 // read sec_cnt sectors from disk to buf
-void ide_read(PDISK hd, uint32_t lba, void *buf, uint32_t sec_cnt) {
+static void ide_read(struct block_device* dev, uint32_t lba, void *buf, uint32_t sec_cnt) {
+    PIDE_DISK hd = (PIDE_DISK)dev;
     if(lba > max_lba)
         printk( "IDE READ lba:%d\n", lba );
     ASSERT(lba <= max_lba);
@@ -200,7 +166,7 @@ void ide_read(PDISK hd, uint32_t lba, void *buf, uint32_t sec_cnt) {
             // 4. detect disk status (whether ready to read)
             if (!busy_wait(hd)) {
                 char error[64];
-                sprintf(error, "[ERROR] %s read sector %d FAIL!!!\n", hd->name, lba);
+                sprintf(error, "[ERROR] %s read sector %d FAIL!!!\n", hd->blk.name, lba);
                 PANIC(error);
             }
 
@@ -219,10 +185,9 @@ void ide_read(PDISK hd, uint32_t lba, void *buf, uint32_t sec_cnt) {
 }
 
 // write sec_cnt sectors from buf to disk
-void ide_write(PDISK hd, uint32_t lba, void *buf, uint32_t sec_cnt) {
+static void ide_write(struct block_device* dev, uint32_t lba, const void *buf, uint32_t sec_cnt) {
+    PIDE_DISK hd = (PIDE_DISK)dev;
     ASSERT(lba <= max_lba);
-    // TODO : check problem
-    if(sec_cnt==0)return;
     ASSERT(sec_cnt > 0);
     lock_acquire(&hd->my_channel->lock);
 
@@ -250,7 +215,7 @@ void ide_write(PDISK hd, uint32_t lba, void *buf, uint32_t sec_cnt) {
             // 4. wait until the drive asks for data
             if (!busy_wait(hd)) {
                 char error[64];
-                sprintf(error, "[ERROR] %s write sector %d failed!!!!!!\n", hd->name,
+                sprintf(error, "[ERROR] %s write sector %d failed!!!!!!\n", hd->blk.name,
                         lba);
                 PANIC(error);
             }
@@ -267,12 +232,10 @@ void ide_write(PDISK hd, uint32_t lba, void *buf, uint32_t sec_cnt) {
     lock_release(&hd->my_channel->lock);
 }
 
-// disk interrupt handler
-void disk_intr_handler(struct regs* regs) {
-    uint32_t irq_no = regs->int_no;
-    ASSERT(irq_no == 0x2e || irq_no == 0x2f);
-    // 0x2e: slave IRQ14 ; 0x2f: slave IRQ15
-    uint8_t ch_no = irq_no - 0x2e;
+// disk interrupt handler: IRQ14 for channel 0, IRQ15 for channel 1
+static void disk_intr_handler(uint32_t irq_no) {
+    ASSERT(irq_no == 14 || irq_no == 15);
+    uint8_t ch_no = irq_no - 14;
     PIDE_CHANNEL channel = &channels[ch_no];
     ASSERT(channel->irq_no == irq_no);
     // Here we ensure expecting_intr sync to each operation because read/write
@@ -303,7 +266,7 @@ static void swap_pairs_bytes(const char *dst, char *buf, uint32_t len) {
 }
 
 // get disk info
-static void identify_disk(PDISK hd) {
+static void identify_disk(PIDE_DISK hd) {
     char id_info[512];
     select_disk(hd);
     cmd_out(hd->my_channel, CMD_IDENTIFY);
@@ -313,7 +276,7 @@ static void identify_disk(PDISK hd) {
     // wake
     if (!busy_wait(hd)) {
         char error[64];
-        sprintf(error, "[ERROR]%s identify failed!!!!!!\n", hd->name);
+        sprintf(error, "[ERROR]%s identify failed!!!!!!\n", hd->blk.name);
         PANIC(error);
     }
     read_from_sector(hd, id_info, 1);
@@ -321,7 +284,7 @@ static void identify_disk(PDISK hd) {
     char buf[64];
     uint8_t sn_start = 10 * 2, sn_len = 20, md_start = 27 * 2, md_len = 40;
     swap_pairs_bytes(&id_info[sn_start], buf, sn_len);
-    printk("   disk %s info:\n      SN: %s\n", hd->name, buf);
+    printk("   disk %s info:\n      SN: %s\n", hd->blk.name, buf);
     memset(buf, 0, sizeof(buf));
     swap_pairs_bytes(&id_info[md_start], buf, md_len);
     printk("      MODULE: %s\n", buf);
@@ -330,75 +293,6 @@ static void identify_disk(PDISK hd) {
     printk("      CAPACITY: %dMB\n", sectors * 512 / 1024 / 1024);
 }
 
-// scan every extend partition(addr: ext_lba) of hd by traversal
-static void partition_scan(PDISK hd, uint32_t ext_lba) {
-    // avoid stack overflow
-    PBOOT_SECTOR bs = kmalloc(sizeof(BOOT_SECTOR));
-    ide_read(hd, ext_lba, bs, 1);
-    uint8_t part_idx = 0;
-    PPARTITION_TABLE_ENREY p = bs->partition_table;
-    // four partition table
-    while (part_idx++ < 4) {
-        if (p->partition_type == 0x5) {
-            // ext partition
-            if (ext_lba_base != 0) {
-                // sub_ext's start_lba is relative to boot sector's ext_partition
-                partition_scan(hd, p->start_lba + ext_lba_base);
-            } else {
-                // ext_lba_base==0 means read ext lba firstly
-                // i.e. boot sector's ext partition
-                // record this start_lba as base
-                ext_lba_base = p->start_lba;
-                partition_scan(hd, p->start_lba);
-            }
-        } else if (p->partition_type != 0) {
-            // valid partition
-            if (ext_lba == 0) {
-                // primary partition
-                hd->prim_parts[p_no].start_lba = ext_lba + p->start_lba;
-                hd->prim_parts[p_no].sec_cnt = p->sector_cnt;
-                hd->prim_parts[p_no].my_disk = hd;
-                list_append(&partition_list, &hd->prim_parts[p_no].part_tag);
-
-                sprintf(hd->prim_parts[p_no].name, "%s%d", hd->name, p_no + 1);
-                p_no++;
-                ASSERT(p_no < 4); // 0~3 primary part
-            } else {
-                // logic partition
-                hd->logic_parts[l_no].start_lba = ext_lba + p->start_lba;
-                hd->logic_parts[l_no].sec_cnt = p->sector_cnt;
-                hd->logic_parts[l_no].my_disk = hd;
-                list_append(&partition_list, &hd->logic_parts[l_no].part_tag);
-                sprintf(hd->logic_parts[l_no].name, "%s%d", hd->name,
-                        l_no + 5); // logic partition index starts with 5
-
-                l_no++;
-                if (l_no >= MAXIMUM_LOGIC_PARTS_NUM) { // now support
-                    // MAXIMUM_LOGIC_PARTS_NUM (i.e. 8)
-                    kfree(bs);
-                    return;
-                }
-            }
-        }
-        p++;
-    }
-    kfree(bs);
-}
-
-// print partition info
-static bool print_partition_info(list_elem* pelem, intptr_t arg UNUSED) {
-    PPARTITION part = elem2entry(PARTITION, part_tag, pelem);
-    //%s start_lba:0x%x, sec_cnt:0x%x\n"
-    printk("   %s start_lba:%p, sec_cnt:%p\n", part->name, part->start_lba,
-           part->sec_cnt);
-
-    // return false only for list_traversal to traversal next node
-    return false;
-}
-
-#if 0
-#endif
-
 // init disk data structure
 void ide_init(uint32_t hd_cnt) {    // hd_cnt: disks the firmware found
     printk("ide_init start\n");
@@ -406,8 +300,6 @@ void ide_init(uint32_t hd_cnt) {    // hd_cnt: disks the firmware found
     channel_cnt = DIV_ROUND_UP(hd_cnt, 2); // calc ide channels number because one ide channel contains two disks
     PIDE_CHANNEL channel;
     uint8_t channel_no = 0, dev_no;
-
-    list_init(&partition_list);
 
     // handle disks of each channel
     while (channel_no < channel_cnt) {
@@ -418,13 +310,11 @@ void ide_init(uint32_t hd_cnt) {    // hd_cnt: disks the firmware found
         switch (channel_no) {
         case 0:
             channel->port_base = 0x1f0;  // ide0's base port : 0x1f0
-            channel->irq_no = 0x20 + 14; // slave 8259a's last but one Interrupt pin,
-            // i.e. ide0's iqr number
+            channel->irq_no = 14;        // the slave 8259A's last but one pin
             break;
         case 1:
             channel->port_base = 0x170;  // ide1's base port : 0x170
-            channel->irq_no = 0x20 + 15; // slave 8259A's last pin
-            // used to respond ide1's disk interrupt
+            channel->irq_no = 15;        // the slave 8259A's last pin
             break;
         }
 
@@ -434,28 +324,25 @@ void ide_init(uint32_t hd_cnt) {    // hd_cnt: disks the firmware found
         // init as 0 to block this thread until disk prepared and interrupt
         // (which sema_up the semaphore and wake thread)
         sema_init(&channel->disk_done, 0);
-        irq_install_handler(channel->irq_no - 32, disk_intr_handler);
+        irq_register(channel->irq_no, disk_intr_handler);
         dev_no = 0;     // was never reset, so a second channel's disks were skipped
         while (dev_no < 2) {
             uint8_t disk_idx = channel_no * 2 + dev_no;
             if (disk_idx >= hd_cnt) {   // only probe disks the BIOS found
                 break;
             }
-            PDISK hd = &channel->devices[dev_no];
+            PIDE_DISK hd = &channel->devices[dev_no];
             hd->my_channel = channel;
             hd->dev_no = dev_no;
-            sprintf(hd->name, "sd%c", 'a' + channel_no * 2 + dev_no);
+            sprintf(hd->blk.name, "sd%c", 'a' + channel_no * 2 + dev_no);
+            hd->blk.boot_disk = disk_idx == 0;  // sda holds the boot loader and kernel
+            hd->blk.read = ide_read;
+            hd->blk.write = ide_write;
             identify_disk(hd);
-            if (disk_idx != 0) { // we don't scan kernel disk (hd.img, sda)
-                partition_scan(hd, 0);
-            }
-            p_no = 0, l_no = 0;
-            ext_lba_base = 0;   // each disk has its own extended partition
+            block_register(&hd->blk);
             dev_no++;
         }
         channel_no++; // next channel
     }
-    printk("\n   all partition info\n");
-    list_traversal(&partition_list, print_partition_info, 0);
     printk("ide_init done\n");
 }

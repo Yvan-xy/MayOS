@@ -1,10 +1,12 @@
 #ifndef MAYOS_SYSCALL_H
 #define MAYOS_SYSCALL_H
 
-/* System call numbers. User programs pass the number in eax and up to three
- * arguments in ebx, ecx, edx, then execute int $0x80; the result is in eax. */
-
-#define ISR_SYSCALL 0x80
+/* System call numbers. Every syscall takes up to three register-sized
+ * arguments and returns one value; how they are passed is the arch's
+ * (src/user/arch/<arch>/syscall_arch.h):
+ *   x86      number in eax, arguments in ebx, ecx, edx, int $0x80, result in eax
+ *   aarch64  number in x8, arguments in x0, x1, x2, svc #0, result in x0
+ */
 
 typedef enum _SYSCALL_NR {
     SYS_GETPID,

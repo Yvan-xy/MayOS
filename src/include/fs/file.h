@@ -1,7 +1,10 @@
 #ifndef MAY_FS_FILE_H
 #define MAY_FS_FILE_H
 #include <fs/dir.h>
-#include <dev/ide.h>
+#include <system.h>
+#include <dev/block.h>
+#include <kernel/memory.h>
+#include <kernel/thread.h>
 #include <stdint.h>
 
 typedef struct _FILE {

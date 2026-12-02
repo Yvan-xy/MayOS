@@ -1,7 +1,10 @@
 #ifndef MAY_FS_INODE_H
 #define MAY_FS_INODE_H
 
-#include <dev/ide.h>
+#include <system.h>
+#include <dev/block.h>
+#include <kernel/memory.h>
+#include <kernel/thread.h>
 #include <lib/list.h>
 #include <stdint.h>
 

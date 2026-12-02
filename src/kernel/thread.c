@@ -28,7 +28,7 @@ struct pid_pool {
 static void idle(void* arg UNUSED) {
     while(1) {
         thread_block(TASK_BLOCKED);
-        __asm__ __volatile__ ("sti; hlt" : : : "memory");
+        arch_idle();    // until an interrupt makes someone ready
     }
 }
 

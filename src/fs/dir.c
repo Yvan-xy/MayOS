@@ -48,7 +48,7 @@ bool search_dir_entry( PPARTITION part, PDIR pdir, const char* name, PDIR_ENTRY 
 
     if ( pdir->inode->i_sectors[ 12 ] != 0 ) {
         // cope with primary indirect blocks
-        ide_read( part->my_disk, pdir->inode->i_sectors[ 12 ], all_blocks + 12, 1 );
+        block_read( part->my_disk, pdir->inode->i_sectors[ 12 ], all_blocks + 12, 1 );
     }
     // all_blocks stores all entry tables
 
@@ -63,7 +63,7 @@ bool search_dir_entry( PPARTITION part, PDIR pdir, const char* name, PDIR_ENTRY 
             block_idx++;
             continue;
         }
-        ide_read( part->my_disk, all_blocks[ block_idx ], buf, 1 );
+        block_read( part->my_disk, all_blocks[ block_idx ], buf, 1 );
 
         uint32_t dir_entry_idx = 0;
         // iterate all enry
@@ -131,7 +131,7 @@ bool sync_dir_entry( PDIR parent_dir, PDIR_ENTRY p_de, void* io_buf ) {
     // without this, a directory past 12 blocks got a new indirect table
     // that replaced the existing one
     if ( dir_inode->i_sectors[ 12 ] != 0 ) {
-        ide_read( cur_part->my_disk, dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );
+        block_read( cur_part->my_disk, dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );
     }
 
     PDIR_ENTRY dir_e = ( PDIR_ENTRY )io_buf;
@@ -179,23 +179,23 @@ bool sync_dir_entry( PDIR parent_dir, PDIR_ENTRY p_de, void* io_buf ) {
                 all_blocks[ block_idx ] = block_lba;
                 // write 0th indirect block addr to primary indirect block entry table
                 // TODO : addr test
-                ide_write( cur_part->my_disk, dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );
+                block_write( cur_part->my_disk, dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );
             } else {  // indirect block
                 all_blocks[ block_idx ] = block_lba;
                 // write (block_idx-12)th indirect block address to primary block table
-                ide_write( cur_part->my_disk, dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );
+                block_write( cur_part->my_disk, dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );
             }
 
             // write p_de to new indirect block
             memset( io_buf, 0, 512 );
             memcpy( io_buf, p_de, dir_entry_size );
-            ide_write( cur_part->my_disk, all_blocks[ block_idx ], io_buf, 1 );
+            block_write( cur_part->my_disk, all_blocks[ block_idx ], io_buf, 1 );
             dir_inode->i_size += dir_entry_size;
             return true;
         }
 
         // if block_idx block exists, find slot dir entry in this block
-        ide_read( cur_part->my_disk, all_blocks[ block_idx ], io_buf, 1 );
+        block_read( cur_part->my_disk, all_blocks[ block_idx ], io_buf, 1 );
         // find slot dir entry
         uint8_t dir_entry_idx = 0;
         while ( dir_entry_idx < dir_entrys_per_sec ) {
@@ -203,7 +203,7 @@ bool sync_dir_entry( PDIR parent_dir, PDIR_ENTRY p_de, void* io_buf ) {
             // FT_UNKNOWN==0, i.e. after init or delete, f_type is FT_UNKNOWN.
             if ( ( dir_e + dir_entry_idx )->f_type == FT_UNKNOWN ) {
                 memcpy( dir_e + dir_entry_idx, p_de, dir_entry_size );
-                ide_write( cur_part->my_disk, all_blocks[ block_idx ], io_buf, 1 );
+                block_write( cur_part->my_disk, all_blocks[ block_idx ], io_buf, 1 );
 
                 dir_inode->i_size += dir_entry_size;
                 return true;
@@ -225,7 +225,7 @@ bool delete_dir_entry( PPARTITION part, PDIR pdir, uint32_t inode_no, void* io_b
         block_idx++;
     }
     if ( dir_inode->i_sectors[ 12 ] ) {
-        ide_read( part->my_disk, dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );
+        block_read( part->my_disk, dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );
     }
 
     uint32_t dir_entry_size = part->sb->dir_entry_size;
@@ -244,7 +244,7 @@ bool delete_dir_entry( PPARTITION part, PDIR pdir, uint32_t inode_no, void* io_b
         }
         dir_entry_idx = dir_entry_cnt = 0;
         memset( io_buf, 0, SECTOR_SIZE );
-        ide_read( part->my_disk, all_blocks[ block_idx ], io_buf, 1 );
+        block_read( part->my_disk, all_blocks[ block_idx ], io_buf, 1 );
 
         // iterate all dir entry, record dir_entry number and found the target dir entry
         while ( dir_entry_idx < dir_entrys_per_sector ) {
@@ -293,7 +293,7 @@ bool delete_dir_entry( PPARTITION part, PDIR pdir, uint32_t inode_no, void* io_b
 
                 if ( indirect_blocks > 1 ) {  // indirect blocks has more than 1 block, clear this indirect block address only
                     all_blocks[ block_idx ] = 0;
-                    ide_write( part->my_disk, dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );
+                    block_write( part->my_disk, dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );
                 } else {
                     // if indirect blocks only has one block, release this whole indirect block
                     block_bitmap_idx = dir_inode->i_sectors[ 12 ] - part->sb->data_start_lba;
@@ -305,7 +305,7 @@ bool delete_dir_entry( PPARTITION part, PDIR pdir, uint32_t inode_no, void* io_b
             }
         } else {  // only clear dir entry
             memset( dir_entry_found, 0, dir_entry_size );
-            ide_write( part->my_disk, all_blocks[ block_idx ], io_buf, 1 );
+            block_write( part->my_disk, all_blocks[ block_idx ], io_buf, 1 );
         }
 
         // sync inode
@@ -335,7 +335,7 @@ PDIR_ENTRY dir_read( PDIR dir ) {
         block_idx++;
     }
     if ( dir_inode->i_sectors[ 12 ] != 0 ) {
-        ide_read( cur_part->my_disk, dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );
+        block_read( cur_part->my_disk, dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );
         block_cnt = 140;
     }
     block_idx = 0;
@@ -354,7 +354,7 @@ PDIR_ENTRY dir_read( PDIR dir ) {
             continue;
         }
         memset( dir_e, 0, SECTOR_SIZE );
-        ide_read( cur_part->my_disk, all_blocks[ block_idx ], dir_e, 1 );
+        block_read( cur_part->my_disk, all_blocks[ block_idx ], dir_e, 1 );
         dir_entry_idx = 0;
         // iterate all dir entry in sector
         while ( dir_entry_idx < dir_entrys_per_sector ) {

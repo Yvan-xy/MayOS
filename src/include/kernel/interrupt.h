@@ -1,64 +1,27 @@
 #ifndef MAY_INTERUPT_H
 #define MAY_INTERUPT_H
 
-#include <system.h>
+/* Interrupts (kernel/interrupt.c, and the arch's interrupt controller). */
+
 #include <stdint.h>
-
-/* These are own ISRs that point to our special IRQ handler
-*  instead of the regular 'fault_handler' function */
-extern void irq0();
-extern void irq1();
-extern void irq2();
-extern void irq3();
-extern void irq4();
-extern void irq5();
-extern void irq6();
-extern void irq7();
-extern void irq8();
-extern void irq9();
-extern void irq10();
-extern void irq11();
-extern void irq12();
-extern void irq13();
-extern void irq14();
-extern void irq15();
-
-void irq_install();
-void isrs_install();
-
-/* This installs a custom IRQ handler for the given IRQ */
-void irq_install_handler(int irq, void (*handler)(struct regs *r));
-
-/* This clears the handler for a given IRQ */
-void irq_uninstall_handler(int irq);
-
-// Init PIC
-void pic_init(void);
-
-
-#define EFLAG_IF 0x00000200
-#define GET_EFALGS(var) asm volatile("pushfl; popl %0" : "=g" (var))
+#include <arch/cpu.h>
 
 typedef enum _INTR_STATUS {
     INTR_OFF,
     INTR_ON
 } INTR_STATUS;
 
-INTR_STATUS open_intr();
-INTR_STATUS close_intr();
-INTR_STATUS get_intr_status();
+/* Each returns the status before the call. */
+INTR_STATUS open_intr(void);
+INTR_STATUS close_intr(void);
 INTR_STATUS set_intr_status(INTR_STATUS status);
+INTR_STATUS get_intr_status(void);
 
-/* --------------- Install Interrupt ----------------- */
+/* Device interrupts. irq is the interrupt controller's number for the line
+ * (the PIC's IRQ 0-15 on x86, the GIC's interrupt ID on aarch64). The
+ * handler runs with interrupts off and may switch threads. Registering
+ * unmasks the interrupt. Implemented by the arch. */
+typedef void irq_handler_fn(uint32_t irq);
+void irq_register(uint32_t irq, irq_handler_fn* handler);
 
-/* Time Device -- 8253 */
-void timer_phase(int hz);
-void timer_handler(struct regs *r);
-void timer_init();
-void ticks_to_sleep(uint32_t sleep_ticks);
-void mtime_sleep(uint32_t m_seconds);
-
-/* KeyBoard Device */
-void keyboard_init();
-void kb_handler(struct regs *r);
 #endif

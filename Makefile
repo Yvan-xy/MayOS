@@ -48,7 +48,7 @@ BASE_CFLAGS   := -m32 -nostdinc -fno-builtin -fno-stack-protector -fno-pie \
 # Warnings are errors: the toolchain is pinned by the Docker image.
 KERNEL_CFLAGS := $(BASE_CFLAGS) -I$(SRC)/include -I$(ARCHDIR)/include -I$(SRC)/include/common \
                  -Wall -Werror -O -fomit-frame-pointer -finline-functions
-USER_CFLAGS   := $(BASE_CFLAGS) -I$(SRC)/user/include -I$(SRC)/include/common \
+USER_CFLAGS   := $(BASE_CFLAGS) -I$(SRC)/user/include -I$(SRC)/user/arch/$(ARCH) -I$(SRC)/include/common \
                  -Wall -Werror -O -fomit-frame-pointer
 # kernel.bin is a flat image: the ELF's segment permissions don't matter.
 KERNEL_LDFLAGS := -m elf_i386 -T $(ARCHDIR)/kernel.ld --no-warn-rwx-segments
@@ -75,9 +75,9 @@ ULIB_OBJS := $(patsubst $(SRC)/%.c,$(BUILD)/obj/user/%.o,$(ULIB_SRCS))
 CRT0      := $(BUILD)/obj/user/crt0.o
 ULIB      := $(BUILD)/libMay.a
 
-# Every directory src/user/<prog>/ (except lib and include) is a program:
+# Every directory src/user/<prog>/ (except lib, include and arch) is a program:
 # its .c files link into build/user/<prog>, installed as /bin/<prog>.
-USER_PROG_NAMES := $(filter-out lib include,$(patsubst $(SRC)/user/%/,%,$(wildcard $(SRC)/user/*/)))
+USER_PROG_NAMES := $(filter-out lib include arch,$(patsubst $(SRC)/user/%/,%,$(wildcard $(SRC)/user/*/)))
 USER_PROGS      := $(addprefix $(BUILD)/user/,$(USER_PROG_NAMES))
 USER_PROG_SRCS  := $(foreach p,$(USER_PROG_NAMES),$(wildcard $(SRC)/user/$(p)/*.c))
 
@@ -186,7 +186,7 @@ $(BUILD)/obj/user/%.o: $(SRC)/%.c
 	@mkdir -p $(@D)
 	$(CC) $(USER_CFLAGS) -c -o $@ $<
 
-$(CRT0): $(SRC)/user/lib/crt0.s
+$(CRT0): $(SRC)/user/arch/$(ARCH)/crt0.s
 	@mkdir -p $(@D)
 	$(NASM) -f elf -o $@ $<
 

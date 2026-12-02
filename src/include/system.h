@@ -1,14 +1,11 @@
 #ifndef __MAY_SYSTEM_H
 #define __MAY_SYSTEM_H
 
-#include <lib/scrn.h>
 #include <string.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdbool.h>
-
-#include <arch/segment.h>   // GDT selectors, EFLAGS
-#include <arch/io.h>        // inportb/outportb, insw/outsw
-#include <arch/regs.h>      // struct regs (trap frame)
+#include <dev/console.h>
 
 #define DIV_ROUND_UP(X, STEP) (((X) + (STEP) - 1) / (STEP))
 

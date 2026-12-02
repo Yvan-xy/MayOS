@@ -85,7 +85,7 @@ void bitmap_sync( PPARTITION part, uint32_t bit_idx, uint8_t btmp_type ) {
         bitmap_off = part->block_bitmap.bits + offset_size;
     }
     // sync a sector
-    ide_write( part->my_disk, sec_lba, bitmap_off, 1 );
+    block_write( part->my_disk, sec_lba, bitmap_off, 1 );
 }
 
 // create file and return its fd
@@ -240,7 +240,7 @@ static void block_map_load( PINODE inode, uint32_t* all_blocks ) {
     memset( all_blocks, 0, MAX_FILE_BLOCKS * sizeof( uint32_t ) );
     memcpy( all_blocks, inode->i_sectors, DIRECT_BLOCKS * sizeof( uint32_t ) );
     if ( inode->i_sectors[ DIRECT_BLOCKS ] != 0 ) {
-        ide_read( cur_part->my_disk, inode->i_sectors[ DIRECT_BLOCKS ], all_blocks + DIRECT_BLOCKS, 1 );
+        block_read( cur_part->my_disk, inode->i_sectors[ DIRECT_BLOCKS ], all_blocks + DIRECT_BLOCKS, 1 );
     }
 }
 
@@ -329,18 +329,18 @@ int32_t file_write( PFILE file, const void* buf, uint32_t count ) {
             if ( fresh ) {
                 memset( io_buf, 0, BLOCK_SIZE );
             } else {
-                ide_read( cur_part->my_disk, lba, io_buf, 1 );
+                block_read( cur_part->my_disk, lba, io_buf, 1 );
             }
         }
         memcpy( io_buf + off, src + written, chunk );
-        ide_write( cur_part->my_disk, lba, io_buf, 1 );
+        block_write( cur_part->my_disk, lba, io_buf, 1 );
 
         pos += chunk;
         written += chunk;
     }
 
     if ( table_dirty ) {
-        ide_write( cur_part->my_disk, inode->i_sectors[ DIRECT_BLOCKS ], all_blocks + DIRECT_BLOCKS, 1 );
+        block_write( cur_part->my_disk, inode->i_sectors[ DIRECT_BLOCKS ], all_blocks + DIRECT_BLOCKS, 1 );
     }
     if ( pos > inode->i_size ) {
         inode->i_size = pos;
@@ -392,7 +392,7 @@ int32_t file_read( PFILE file, void* buf, uint32_t count ) {
         if ( all_blocks[ idx ] == 0 ) {     // hole: reads as zeros
             memset( io_buf, 0, BLOCK_SIZE );
         } else {
-            ide_read( cur_part->my_disk, all_blocks[ idx ], io_buf, 1 );
+            block_read( cur_part->my_disk, all_blocks[ idx ], io_buf, 1 );
         }
         memcpy( dst + done, io_buf + off, chunk );
 

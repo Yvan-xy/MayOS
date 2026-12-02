@@ -18,13 +18,9 @@ void printk(const char *fmt, ...) {
 }
 
 void LOG(const char* info, unsigned int data) {
-    settextcolor(LIGHT_BLUE, BLACK);
-    puts("[+]");
+    puts(ANSI_BLUE "[+]");
     puts(info);
-    settextcolor(WHITE, BLACK);
-    puts(": ");
-    // settextcolor(CYAN, BLACK);
+    puts(ANSI_RESET ": ");
     put_int(data);
-    // settextcolor(WHITE, BLACK);
     ENDL;
 }

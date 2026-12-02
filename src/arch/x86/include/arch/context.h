@@ -33,10 +33,10 @@ void arch_init_thread_stack(struct task_struct* t, thread_entry* entry,
 void arch_init_user_frame(struct task_struct* t);
 
 /* Leave the kernel for user mode at entry with the stack at user_sp; the
- * program finds argc and argv where crt0 (src/user/lib/crt0.s) expects them.
+ * program finds argc and argv where crt0 (src/user/arch/x86/crt0.s) expects them.
  * Used by execv, on the current thread. */
-void arch_return_to_user(struct task_struct* t, uint32_t entry, uint32_t user_sp,
-                         uint32_t argc, uint32_t argv) __attribute__((noreturn));
+void arch_return_to_user(struct task_struct* t, uintptr_t entry, uintptr_t user_sp,
+                         uintptr_t argc, uintptr_t argv) __attribute__((noreturn));
 
 /* A forked child (whose PCB page, with the parent's trap frame, was just
  * copied) returns from fork() with 0 when it first runs. */

@@ -1,4 +1,8 @@
-#include <dev/ioqueue.h>
+/* PS/2 keyboard (scancode set 1): keys go to the console input (dev/tty.h). */
+#include <system.h>
+#include <arch/io.h>
+#include <dev/pc.h>
+#include <dev/tty.h>
 #include <kernel/interrupt.h>
 
 #define KB_DATA     0x60
@@ -14,16 +18,10 @@
 
 #define E0ESC       (1<<6)
 
-/* console control char */
-#define TTY_EOF     254
-#define TTY_INT     255
-
 #define KB_IS_RELEASE(sc)   (sc & 0x80)
 #define KB_IS_ESCAPE(sc)    (sc == 0xe0)
 
 static uint32_t kb_mode = 0;
-
-ioqueue kbd_buf;     // Ring buffer
 
 /* maybe scancode set 1 ?*/
 static char kb_map[128] = {
@@ -127,7 +125,7 @@ static char shift(char sc) {
     return 0;
 }
 
-void kb_handler(struct regs *r) {
+static void kb_handler(uint32_t irq UNUSED) {
     uint8_t sc, m;
     char ch;
 
@@ -167,25 +165,8 @@ void kb_handler(struct regs *r) {
         ch = kb_map[sc & 0x7f];
     }
 
-    if (kb_mode & CTRL) {
-        // puts("kb_handler: CTRL\n");
-        switch(ch) {
-        // console control char
-        case 'd':
-            // puts("kb_handler: EOF\n");
-            ch = TTY_EOF;
-            break;
-        case 'c':
-            // puts("kb_handler: INT\n");
-            ch = TTY_INT;
-            break;
-        case 'l':
-            ch = 'l' - 'a';
-            break;
-        case 'u':
-            ch = 'u' - 'a';
-            break;
-        }
+    if ((kb_mode & CTRL) && ch >= 'a' && ch <= 'z') {
+        ch = TTY_CTRL(ch);      // Ctrl-C is 3, Ctrl-L 12, ...
     }
 
     if (kb_mode & ALT) {
@@ -200,13 +181,10 @@ void kb_handler(struct regs *r) {
     }
     /* on press */
     else if (ch != 0) {
-        if (!is_full(&kbd_buf)) {
-            ioq_putchar(&kbd_buf, ch);
-        }
+        tty_input(ch);
     }
 }
 
-void keyboard_init() {
-    ioqueue_init(&kbd_buf);
-    irq_install_handler(1, kb_handler);
+void keyboard_init(void) {
+    irq_register(1, kb_handler);
 }

@@ -1,17 +1,17 @@
 /* The syscall boundary.
  *
- * start.s calls syscall_table[eax](ebx, ecx, edx) for int 0x80. Syscalls
- * that take pointers go through a do_* function here first, which checks
- * that the pointers and strings lie in mapped user memory of the calling
- * process (never kernel memory), then calls the sys_* implementation. The
- * kernel itself calls sys_* directly with kernel pointers (exec reading a
- * file, starting /bin/init).
+ * The arch's syscall entry calls syscall_dispatch(nr, a0, a1, a2) with the
+ * registers the program put the number and arguments in. Every syscall
+ * takes three register-sized arguments, whatever it uses. Syscalls that
+ * take pointers check that the pointers and strings lie in mapped user
+ * memory of the calling process (never kernel memory), then call the sys_*
+ * implementation. The kernel itself calls sys_* directly with kernel
+ * pointers (exec reading a file, starting /bin/init).
  */
 #include <fs/fs.h>
 #include <system.h>
 #include <lib/exec.h>
 #include <dev/console.h>
-#include <arch/idt.h>
 #include <kernel/fork.h>
 #include <kernel/exit.h>
 #include <kernel/memory.h>
@@ -19,10 +19,7 @@
 #include <kernel/syscall.h>
 #include <mayos/syscall.h>
 
-typedef void* syscall;
-
-syscall syscall_table[SYSCALL_COUNT];
-const uint32_t syscall_count = SYSCALL_COUNT;   // start.s rejects eax >= this
+#define ARGS uintptr_t a0 UNUSED, uintptr_t a1 UNUSED, uintptr_t a2 UNUSED
 
 static bool path_ok(const char* path) {
     return user_str_ok(path, MAX_PATH_LEN);
@@ -30,11 +27,17 @@ static bool path_ok(const char* path) {
 
 // processes
 
-static uint32_t do_getpid(void) {
+static intptr_t do_getpid(ARGS) {
     return running_thread()->pid;
 }
 
-static int32_t do_execv(const char* path, const char* argv[]) {
+static intptr_t do_fork(ARGS) {
+    return sys_fork();
+}
+
+static intptr_t do_execv(ARGS) {
+    const char* path = (const char*)a0;
+    const char** argv = (const char**)a1;
     uint32_t i;
     if (!path_ok(path)) {
         return -1;
@@ -53,38 +56,67 @@ static int32_t do_execv(const char* path, const char* argv[]) {
     return sys_execv(path, argv);
 }
 
-static int32_t do_wait(int32_t* status) {
+static intptr_t do_exit(ARGS) {
+    sys_exit((int32_t)a0);
+    return 0;   // not reached
+}
+
+static intptr_t do_wait(ARGS) {
+    int32_t* status = (int32_t*)a0;
     if (status != NULL && !user_range_ok(status, sizeof(*status))) {
         return -1;
     }
     return sys_wait(status);
 }
 
+static intptr_t do_brk(ARGS) {
+    return sys_brk(a0);    // an address, checked against the heap's bounds
+}
+
+static intptr_t do_ps(ARGS) {
+    sys_ps();
+    return 0;
+}
+
 // files
 
-static int32_t do_read(int32_t fd, void* buf, uint32_t count) {
-    if (!user_range_ok(buf, count)) {
+static intptr_t do_read(ARGS) {
+    void* buf = (void*)a1;
+    if (!user_range_ok(buf, a2)) {
         return -1;
     }
-    return sys_read(fd, buf, count);
+    return sys_read((int32_t)a0, buf, a2);
 }
 
-static int32_t do_write(int32_t fd, const void* buf, uint32_t count) {
-    if (!user_range_ok(buf, count)) {
+static intptr_t do_write(ARGS) {
+    const void* buf = (const void*)a1;
+    if (!user_range_ok(buf, a2)) {
         return -1;
     }
-    return sys_write(fd, buf, count);
+    return sys_write((int32_t)a0, buf, a2);
 }
 
-static int32_t do_open(const char* path, uint8_t flags) {
-    return path_ok(path) ? sys_open(path, flags) : -1;
+static intptr_t do_open(ARGS) {
+    const char* path = (const char*)a0;
+    return path_ok(path) ? sys_open(path, (uint8_t)a1) : -1;
 }
 
-static int32_t do_unlink(const char* path) {
+static intptr_t do_close(ARGS) {
+    return sys_close((int32_t)a0);
+}
+
+static intptr_t do_lseek(ARGS) {
+    return sys_lseek((int32_t)a0, (int32_t)a1, (uint8_t)a2);
+}
+
+static intptr_t do_unlink(ARGS) {
+    const char* path = (const char*)a0;
     return path_ok(path) ? sys_unlink(path) : -1;
 }
 
-static int32_t do_stat(const char* path, PSTAT buf) {
+static intptr_t do_stat(ARGS) {
+    const char* path = (const char*)a0;
+    PSTAT buf = (PSTAT)a1;
     if (!path_ok(path) || !user_range_ok(buf, sizeof(*buf))) {
         return -1;
     }
@@ -93,82 +125,95 @@ static int32_t do_stat(const char* path, PSTAT buf) {
 
 // directories
 
-static int32_t do_mkdir(const char* path) {
+static intptr_t do_mkdir(ARGS) {
+    const char* path = (const char*)a0;
     return path_ok(path) ? sys_mkdir(path) : -1;
 }
 
-static int32_t do_rmdir(const char* path) {
+static intptr_t do_rmdir(ARGS) {
+    const char* path = (const char*)a0;
     return path_ok(path) ? sys_rmdir(path) : -1;
 }
 
-static int32_t do_chdir(const char* path) {
+static intptr_t do_chdir(ARGS) {
+    const char* path = (const char*)a0;
     return path_ok(path) ? sys_chdir(path) : -1;
 }
 
-static char* do_getcwd(char* buf, uint32_t size) {
-    return user_range_ok(buf, size) ? sys_getcwd(buf, size) : NULL;
+static intptr_t do_getcwd(ARGS) {
+    char* buf = (char*)a0;
+    return user_range_ok(buf, a1) ? (intptr_t)sys_getcwd(buf, a1) : 0;
 }
 
-static PDIR do_opendir(const char* path) {
-    return path_ok(path) ? sys_opendir(path) : NULL;
+/* Directory handles are kernel pointers, opaque to the program; fs.c checks
+ * that the ones it gets back are the caller's. */
+static intptr_t do_opendir(ARGS) {
+    const char* path = (const char*)a0;
+    return path_ok(path) ? (intptr_t)sys_opendir(path) : 0;
 }
 
-// the PDIR handle is checked by fs.c (it must be one of the caller's)
-static int32_t do_readdir(PDIR dir, PDIR_ENTRY out) {
-    return user_range_ok(out, sizeof(*out)) ? sys_readdir(dir, out) : -1;
+static intptr_t do_closedir(ARGS) {
+    return sys_closedir((PDIR)a0);
+}
+
+static intptr_t do_readdir(ARGS) {
+    PDIR_ENTRY out = (PDIR_ENTRY)a1;
+    return user_range_ok(out, sizeof(*out)) ? sys_readdir((PDIR)a0, out) : -1;
+}
+
+static intptr_t do_rewinddir(ARGS) {
+    sys_rewinddir((PDIR)a0);
+    return 0;
 }
 
 // console
 
-/* Syscalls with nothing to return still return 0: whatever was left in eax
- * would otherwise reach user mode. */
-static int32_t do_clear(void) {
+static intptr_t do_clear(ARGS) {
     console_acquire();
     cls();
     console_release();
     return 0;
 }
 
-static int32_t do_putchar(char c) {
-    sys_putchar(c);
+static intptr_t do_putchar(ARGS) {
+    sys_putchar((char)a0);
     return 0;
 }
 
-static int32_t do_rewinddir(PDIR dir) {
-    sys_rewinddir(dir);
-    return 0;
-}
+typedef intptr_t syscall_fn(uintptr_t a0, uintptr_t a1, uintptr_t a2);
 
-static int32_t do_ps(void) {
-    sys_ps();
-    return 0;
-}
+static syscall_fn* const syscall_table[SYSCALL_COUNT] = {
+    [SYS_GETPID]    = do_getpid,
+    [SYS_WRITE]     = do_write,
+    [SYS_BRK]       = do_brk,
+    [SYS_FORK]      = do_fork,
+    [SYS_READ]      = do_read,
+    [SYS_PUTCHAR]   = do_putchar,
+    [SYS_CLEAR]     = do_clear,
+    [SYS_GETCWD]    = do_getcwd,
+    [SYS_OPEN]      = do_open,
+    [SYS_CLOSE]     = do_close,
+    [SYS_LSEEK]     = do_lseek,
+    [SYS_UNLINK]    = do_unlink,
+    [SYS_MKDIR]     = do_mkdir,
+    [SYS_OPENDIR]   = do_opendir,
+    [SYS_CLOSEDIR]  = do_closedir,
+    [SYS_READDIR]   = do_readdir,
+    [SYS_REWINDDIR] = do_rewinddir,
+    [SYS_RMDIR]     = do_rmdir,
+    [SYS_CHDIR]     = do_chdir,
+    [SYS_STAT]      = do_stat,
+    [SYS_PS]        = do_ps,
+    [SYS_EXECV]     = do_execv,
+    [SYS_EXIT]      = do_exit,
+    [SYS_WAIT]      = do_wait,
+};
 
-void syscall_init(void) {
-    idt_install_syscall_gate();
-
-    syscall_table[SYS_GETPID]     = do_getpid;
-    syscall_table[SYS_WRITE]      = do_write;
-    syscall_table[SYS_BRK]        = sys_brk;        // an address, checked against the heap's bounds
-    syscall_table[SYS_FORK]       = sys_fork;
-    syscall_table[SYS_READ]       = do_read;
-    syscall_table[SYS_PUTCHAR]    = do_putchar;
-    syscall_table[SYS_CLEAR]      = do_clear;
-    syscall_table[SYS_GETCWD]     = do_getcwd;
-    syscall_table[SYS_OPEN]       = do_open;
-    syscall_table[SYS_CLOSE]      = sys_close;
-    syscall_table[SYS_LSEEK]      = sys_lseek;
-    syscall_table[SYS_UNLINK]     = do_unlink;
-    syscall_table[SYS_MKDIR]      = do_mkdir;
-    syscall_table[SYS_OPENDIR]    = do_opendir;
-    syscall_table[SYS_CLOSEDIR]   = sys_closedir;
-    syscall_table[SYS_READDIR]    = do_readdir;
-    syscall_table[SYS_REWINDDIR]  = do_rewinddir;
-    syscall_table[SYS_RMDIR]      = do_rmdir;
-    syscall_table[SYS_CHDIR]      = do_chdir;
-    syscall_table[SYS_STAT]       = do_stat;
-    syscall_table[SYS_PS]         = do_ps;
-    syscall_table[SYS_EXECV]      = do_execv;
-    syscall_table[SYS_EXIT]       = sys_exit;
-    syscall_table[SYS_WAIT]       = do_wait;
+/* The result goes back in the register the arch returns values in; an
+ * unknown number fails with -1. */
+intptr_t syscall_dispatch(uintptr_t nr, uintptr_t a0, uintptr_t a1, uintptr_t a2) {
+    if (nr >= SYSCALL_COUNT || syscall_table[nr] == NULL) {
+        return -1;
+    }
+    return syscall_table[nr](a0, a1, a2);
 }

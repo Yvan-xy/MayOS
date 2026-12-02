@@ -4,7 +4,7 @@
 #include <lib/debug.h>
 #include <lib/printk.h>
 #include <dev/console.h>
-#include <dev/keyboard.h>
+#include <dev/tty.h>
 #include <fs/superblock.h>
 
 PPARTITION cur_part;  // current partition cursor
@@ -28,7 +28,7 @@ static bool mount_partition(list_elem* pelem, intptr_t arg ) {
 
         // read super block
         memset( sb_buf, 0, SECTOR_SIZE );
-        ide_read( hd, cur_part->start_lba + 1, sb_buf, 1 );
+        block_read( hd, cur_part->start_lba + 1, sb_buf, 1 );
 
         // copy sb_buf super block to partition's super block
         memcpy( cur_part->sb, sb_buf, sizeof( SUPER_BLOCK ) );
@@ -40,7 +40,7 @@ static bool mount_partition(list_elem* pelem, intptr_t arg ) {
         }
         cur_part->block_bitmap.bitmap_bytes_len = sb_buf->block_bitmap_sectors * SECTOR_SIZE;
         // read bitmap from disk to block_bitmap.bits
-        ide_read( hd, sb_buf->block_bitmap_lba, cur_part->block_bitmap.bits, sb_buf->block_bitmap_sectors );
+        block_read( hd, sb_buf->block_bitmap_lba, cur_part->block_bitmap.bits, sb_buf->block_bitmap_sectors );
         /********************************************************************/
 
         /**********     read inode bitmap from disk to memory    ************/
@@ -51,7 +51,7 @@ static bool mount_partition(list_elem* pelem, intptr_t arg ) {
         }
         cur_part->inode_bitmap.bitmap_bytes_len = sb_buf->inode_bitmap_sectors * SECTOR_SIZE;
         // read inode bitmap from disk to inode_bitmap.bits
-        ide_read( hd, sb_buf->inode_bitmap_lba, cur_part->inode_bitmap.bits, sb_buf->inode_bitmap_sectors );
+        block_read( hd, sb_buf->inode_bitmap_lba, cur_part->inode_bitmap.bits, sb_buf->inode_bitmap_sectors );
         /********************************************************************/
 
         list_init( &cur_part->open_inodes );
@@ -116,7 +116,7 @@ static void partition_format( PPARTITION part ) {
     /*******************************
      * 1 write super block to 1th sectors *
      ******************************/
-    ide_write( hd, part->start_lba + 1, &sb, 1 );
+    block_write( hd, part->start_lba + 1, &sb, 1 );
     printk( "   super_block_lba:%p\n", part->start_lba + 1 );
 
     // get buf size
@@ -143,7 +143,7 @@ static void partition_format( PPARTITION part ) {
     while ( bit_idx < block_bitmap_last_bit ) {
         buf[ block_bitmap_last_byte ] &= ~( 1 << bit_idx++ );
     }
-    ide_write( hd, sb.block_bitmap_lba, buf, sb.block_bitmap_sectors );
+    block_write( hd, sb.block_bitmap_lba, buf, sb.block_bitmap_sectors );
 
     /***************************************
      * 3 init inode bitmap and write to sb.inode_bitmap_lba *
@@ -154,7 +154,7 @@ static void partition_format( PPARTITION part ) {
        i.e. inode_bitmap_sectors==1
        so we don't need to deal the more used bit like block_bitmap
      */
-    ide_write( hd, sb.inode_bitmap_lba, buf, sb.inode_bitmap_sectors );
+    block_write( hd, sb.inode_bitmap_lba, buf, sb.inode_bitmap_sectors );
 
     /***************************************
      * 4 init inode array and write to sb.inode_table_lba *
@@ -166,7 +166,7 @@ static void partition_format( PPARTITION part ) {
     i->i_size = sb.dir_entry_size * 2;      // . and .. dir
     i->i_number = 0;                        // root dir is the 0th inode
     i->i_sectors[ 0 ] = sb.data_start_lba;  // 0th data block
-    ide_write( hd, sb.inode_table_lba, buf, sb.inode_table_sectors );
+    block_write( hd, sb.inode_table_lba, buf, sb.inode_table_sectors );
 
     /***************************************
      * 5 init root dir and write to sb.data_start_lba
@@ -187,7 +187,7 @@ static void partition_format( PPARTITION part ) {
     p_de->f_type = FT_DIRECTORY;
 
     // sb.data_start_lba contains root dir tables
-    ide_write( hd, sb.data_start_lba, buf, 1 );
+    block_write( hd, sb.data_start_lba, buf, 1 );
 
     printk( "   root_dir_lba:%p\n", sb.data_start_lba );
     printk( "%s format done\n", part->name );
@@ -458,7 +458,7 @@ int32_t sys_read( int32_t fd, void* buf, uint32_t count ) {
         char* buffer = buf;
         uint32_t bytes_read = 0;
         while ( bytes_read < count ) {
-            *buffer = ioq_getchar( &kbd_buf );
+            *buffer = tty_getchar();
             bytes_read++;
             buffer++;
         }
@@ -649,7 +649,7 @@ int32_t sys_mkdir( const char* pathname ) {
     memcpy( p_de->filename, "..", 2 );
     p_de->i_no = parent_dir->inode->i_number;
     p_de->f_type = FT_DIRECTORY;
-    ide_write( cur_part->my_disk, new_dir_inode.i_sectors[ 0 ], io_buf, 1 );
+    block_write( cur_part->my_disk, new_dir_inode.i_sectors[ 0 ], io_buf, 1 );
 
     new_dir_inode.i_size = 2 * cur_part->sb->dir_entry_size;
 
@@ -828,7 +828,7 @@ static uint32_t get_parent_dir_inode_nr( uint32_t child_inode_nr, void* io_buf )
     uint32_t block_lba = child_dir_inode->i_sectors[ 0 ];
     ASSERT( block_lba >= cur_part->sb->data_start_lba );
     inode_close( child_dir_inode );
-    ide_read( cur_part->my_disk, block_lba, io_buf, 1 );
+    block_read( cur_part->my_disk, block_lba, io_buf, 1 );
     PDIR_ENTRY dir_e = ( PDIR_ENTRY )io_buf;
 
     ASSERT( dir_e[ 1 ].i_no < 4096 && dir_e[ 1 ].f_type == FT_DIRECTORY );
@@ -849,7 +849,7 @@ static int get_child_dir_name( uint32_t p_inode_nr, uint32_t c_inode_nr, char* p
         block_idx++;
     }
     if ( parent_dir_inode->i_sectors[ 12 ] ) {
-        ide_read( cur_part->my_disk, parent_dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );
+        block_read( cur_part->my_disk, parent_dir_inode->i_sectors[ 12 ], all_blocks + 12, 1 );
         block_cnt = 140;
     }
     inode_close( parent_dir_inode );
@@ -861,7 +861,7 @@ static int get_child_dir_name( uint32_t p_inode_nr, uint32_t c_inode_nr, char* p
 
     while ( block_idx < block_cnt ) {
         if ( all_blocks[ block_idx ] ) {
-            ide_read( cur_part->my_disk, all_blocks[ block_idx ], io_buf, 1 );
+            block_read( cur_part->my_disk, all_blocks[ block_idx ], io_buf, 1 );
             uint8_t dir_e_idx = 0;
             while ( dir_e_idx < dir_entrys_per_sec ) {
                 if ( ( dir_e + dir_e_idx )->i_no == c_inode_nr ) {
@@ -993,8 +993,6 @@ int32_t sys_stat( const char* path, PSTAT buf ) {
 
 
 void filesys_init( void ) {
-    uint8_t channel_no = 0, dev_no, part_idx = 0;
-
     // suprt block buffer
     PSUPER_BLOCK sb_buf = ( PSUPER_BLOCK )kmalloc( SECTOR_SIZE );
 
@@ -1002,49 +1000,28 @@ void filesys_init( void ) {
         PANIC( "alloc memory failed!" );
     }
     printk( "searching filesystem.........\n" );
-    while ( channel_no < channel_cnt ) {
-        dev_no = 0;
-        while ( dev_no < 2 ) {
-            if ( channel_no == 0 && dev_no == 0 ) {  // skip the kernel disk (sda)
-                dev_no++;
-                continue;
-            }
-            PDISK hd = &channels[ channel_no ].devices[ dev_no ];
-            PPARTITION part = hd->prim_parts;
-            part_idx = 0;
-            while ( part_idx < 12 ) {   // 4 primary + 8 logic partition
-                if ( part_idx == 4 ) {  // logic parts
-                    part = hd->logic_parts;
-                }
-
-                if ( part->sec_cnt != 0 ) {
-                    // exists partition
-                    memset( sb_buf, 0, SECTOR_SIZE );
-
-                    // read the super block of the block and judge fs by magic number
-                    ide_read( hd, part->start_lba + 1, sb_buf, 1 );
-                    // only support my file system magic.
-                    if ( sb_buf->magic == FS_MAGIC ) {
-                        printk( "%s has filesystem\n", part->name );
-                    } else {
-                        // if other fs, we format it as no fs
-                        printk( "formatting %s's partition %s......\n", hd->name, part->name );
-                        partition_format( part );
-                    }
-                }
-                part_idx++;
-                part++;  // next partition
-            }
-            dev_no++;  // next disk
+    /* Every partition of every disk (but the boot disk) holds a MayOS
+     * filesystem: one that doesn't is formatted. */
+    list_elem* elem;
+    for ( elem = partition_list.head.next; elem != &partition_list.tail; elem = elem->next ) {
+        PPARTITION part = elem2entry( PARTITION, part_tag, elem );
+        memset( sb_buf, 0, SECTOR_SIZE );
+        block_read( part->my_disk, part->start_lba + 1, sb_buf, 1 );
+        if ( sb_buf->magic == FS_MAGIC ) {
+            printk( "%s has filesystem\n", part->name );
+        } else {
+            printk( "formatting %s's partition %s......\n", part->my_disk->name, part->name );
+            partition_format( part );
         }
-        channel_no++;  // next channel
     }
     kfree( sb_buf );
 
-    char default_part[ 8 ] = "sdb1";  // default partition name to mount
-
-    // mount the partition
-    list_traversal( &partition_list, mount_partition, ( intptr_t )default_part );
+    // mount the first one
+    if ( list_empty( &partition_list ) ) {
+        PANIC( "filesys_init: no disk with a partition for the filesystem" );
+    }
+    list_traversal( &partition_list, mount_partition,
+                    ( intptr_t )elem2entry( PARTITION, part_tag, partition_list.head.next )->name );
 
     open_root_dir( cur_part );
     list_init( &open_dir_handles );

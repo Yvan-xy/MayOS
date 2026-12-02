@@ -15,6 +15,8 @@
 #include <string.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <arch_test.h>
+#include <syscall_arch.h>
 #include <mayos/syscall.h>
 
 static int passed, failed;
@@ -196,10 +198,8 @@ static void test_write_deny(void) {
 
 /* Syscalls reject pointers to kernel memory or to unmapped addresses, and
  * user code can't touch kernel memory at all. */
-static int32_t raw_syscall(int32_t nr) {
-    int32_t ret;
-    asm volatile("int $0x80" : "=a"(ret) : "a"(nr) : "memory");
-    return ret;
+static intptr_t raw_syscall(intptr_t nr) {
+    return __syscall3(nr, 0, 0, 0);
 }
 
 static int killed_by_touching(volatile char* addr, int write) {
@@ -216,11 +216,12 @@ static int killed_by_touching(volatile char* addr, int write) {
     return pid > 0 && wait(&status) == pid && status == -1;
 }
 
-/* A process may load a null selector into ds/es before int 0x80; the
- * kernel must still run the syscall with its own segments. (QEMU's TCG
+/* i386: a process may load a null selector into ds/es before int 0x80;
+ * the kernel must still run the syscall with its own segments. (QEMU's TCG
  * doesn't fault on accesses through a null data segment, so under QEMU this
  * passes even without the fix in start.s; real CPUs and bochs raise #GP.) */
 static void test_null_segment_syscall(void) {
+#ifdef __i386__
     int pid = fork();
     if (pid == 0) {
         int32_t ret;
@@ -236,13 +237,13 @@ static void test_null_segment_syscall(void) {
     }
     int status = 0;
     CHECK("syscall with null ds", pid > 0 && wait(&status) == pid && status == 7);
-    CHECK("wait without children returns -1", wait(&status) == -1);
+#endif
 }
 
 static void test_bad_pointers(void) {
-    char* kernel = (char*)0xc0001500;       // kernel code
-    char* unmapped = (char*)0x30000000;     // nothing there
-    char* page_tables = (char*)0xc0101000;  // the direct map's page tables
+    char* kernel = (char*)TEST_KERNEL_ADDR;
+    char* unmapped = (char*)TEST_UNMAPPED_ADDR;
+    char* page_tables = (char*)TEST_PAGE_TABLE_ADDR;
     char buf[16];
 
     CHECK("unknown syscall numbers fail", raw_syscall(1000) == -1 && raw_syscall(-1) == -1);
@@ -265,7 +266,7 @@ static void test_bad_pointers(void) {
 
     // a buffer that runs off the end of the heap into unmapped memory
     char* end = sbrk(0);
-    char* edge = (char*)(((uintptr_t)end + 4095) & ~4095u);
+    char* edge = (char*)(((uintptr_t)end + 4095) & ~(uintptr_t)4095);
     CHECK("write across the end of the heap fails", write(1, edge - 8, 64) == -1);
 
     int pid = fork();
@@ -328,7 +329,7 @@ static void test_brk(void) {
     CHECK("new heap memory works", ok);
     CHECK("shrink heap", brk(start) == 0 && sbrk(0) == start);
     CHECK("break below the heap fails", brk((void*)0x1000) == -1 && sbrk(0) == start);
-    CHECK("break into the stack fails", brk((void*)0xbfffff00) == -1);
+    CHECK("break into the stack fails", brk((void*)TEST_STACK_ADDR) == -1);
 }
 
 static void test_malloc_stress(void) {
@@ -572,6 +573,7 @@ int main(int argc, char** argv) {
     test_fork_shared_fd();
     test_bad_pointers();
     test_null_segment_syscall();
+    CHECK("wait without children returns -1", wait(NULL) == -1);
     test_dir_handles();
     test_write_deny();
     test_names();

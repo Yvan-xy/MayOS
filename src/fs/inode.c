@@ -20,12 +20,12 @@ void inode_sync( PPARTITION part, PINODE inode, void* io_buf ) {
     uint32_t lba = inode_sector( part, inode->i_number, &slot );
     disk_inode* table = ( disk_inode* )io_buf;
 
-    ide_read( part->my_disk, lba, table, 1 );
+    block_read( part->my_disk, lba, table, 1 );
     memset( &table[ slot ], 0, sizeof( disk_inode ) );
     table[ slot ].i_number = inode->i_number;
     table[ slot ].i_size = inode->i_size;
     memcpy( table[ slot ].i_sectors, inode->i_sectors, sizeof( inode->i_sectors ) );
-    ide_write( part->my_disk, lba, table, 1 );
+    block_write( part->my_disk, lba, table, 1 );
 }
 
 // return the inode according to the inode number
@@ -51,7 +51,7 @@ PINODE inode_open( PPARTITION part, uint32_t inode_no ) {
         PANIC( "inode_open: out of kernel memory" );
     }
     uint32_t slot;
-    ide_read( part->my_disk, inode_sector( part, inode_no, &slot ), table, 1 );
+    block_read( part->my_disk, inode_sector( part, inode_no, &slot ), table, 1 );
 
     memset( inode_found, 0, sizeof( INODE ) );
     inode_found->i_number = table[ slot ].i_number;
@@ -82,9 +82,9 @@ static void inode_delete( PPARTITION part, uint32_t inode_no, void* io_buf ) {
     uint32_t slot;
     uint32_t lba = inode_sector( part, inode_no, &slot );
     disk_inode* table = ( disk_inode* )io_buf;
-    ide_read( part->my_disk, lba, table, 1 );
+    block_read( part->my_disk, lba, table, 1 );
     memset( &table[ slot ], 0, sizeof( disk_inode ) );
-    ide_write( part->my_disk, lba, table, 1 );
+    block_write( part->my_disk, lba, table, 1 );
 }
 
 /* 回收inode的数据块和inode本身 */
@@ -105,7 +105,7 @@ void inode_release( PPARTITION part, uint32_t inode_no ) {
 
     // 2. if indirect blocks table allocated, store 128 indirect blocks to all_blocks[12~] and release indirect blocks table
     if ( inode_to_del->i_sectors[ 12 ] != 0 ) {
-        ide_read( part->my_disk, inode_to_del->i_sectors[ 12 ], all_blocks + 12, 1 );
+        block_read( part->my_disk, inode_to_del->i_sectors[ 12 ], all_blocks + 12, 1 );
         block_cnt = 140;
 
         // release indirect blocks table

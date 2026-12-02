@@ -1,4 +1,6 @@
+#include <system.h>
 #include <arch/gdt.h>
+#include <arch/segment.h>
 
 
 // TSS Struct

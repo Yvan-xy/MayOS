@@ -22,5 +22,5 @@ void panic_spin(char *filename,
     puts("condition: ");
     puts((char *)condition);
     puts("\n");
-    while (1);
+    arch_halt();
 }
