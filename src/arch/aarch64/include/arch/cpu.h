@@ -29,11 +29,11 @@ static inline bool arch_intr_enabled(void) {
     return !(read_sysreg(daif) & (1 << 7));
 }
 
-/* Enable interrupts and sleep until the next one. One may arrive between
- * the two instructions; it is handled then, and wfi waits for the next
- * timer tick at the latest. */
+/* Called with interrupts off: sleep until one is pending, then enable
+ * interrupts so it is taken. wfi wakes up on a pending IRQ even while
+ * PSTATE.I masks it, so none can slip in unseen before the wfi. */
 static inline void arch_idle(void) {
-    __asm__ __volatile__ ("msr daifclr, #2; wfi" : : : "memory");
+    __asm__ __volatile__ ("wfi; msr daifclr, #2" : : : "memory");
 }
 
 /* Stop for good, e.g. after a panic. */

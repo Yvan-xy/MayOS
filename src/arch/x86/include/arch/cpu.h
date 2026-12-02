@@ -23,8 +23,9 @@ static inline bool arch_intr_enabled(void) {
     return eflags & EFLAGS_IF;
 }
 
-/* Enable interrupts and sleep until the next one (sti delays interrupts by
- * one instruction, so none can slip in before hlt). */
+/* Called with interrupts off: enable them and sleep until the next one
+ * (sti delays interrupts by one instruction, so none can slip in before
+ * hlt). */
 static inline void arch_idle(void) {
     __asm__ __volatile__ ("sti; hlt" : : : "memory");
 }

@@ -266,7 +266,9 @@ bool arch_map_user_page(pgd_t* pgd, uintptr_t va, paddr_t pa) {
         PANIC("arch_map_user_page: already mapped");
     }
     *pte = pa | USER_PAGE;
-    __asm__ __volatile__ ("dsb ishst" : : : "memory");     // before user mode looks
+    /* exec writes to the page right away: the table write must be seen
+     * by the walker (dsb) before our next accesses are translated (isb). */
+    __asm__ __volatile__ ("dsb ishst; isb" : : : "memory");
     return true;
 }
 

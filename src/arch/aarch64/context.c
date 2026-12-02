@@ -9,11 +9,14 @@ extern void thread_trampoline(void);
 extern void exception_return(void);
 
 /* What switch_to (entry.S) pops from a thread's kernel stack: the
- * callee-saved registers, x30 being where it returns to. */
+ * callee-saved registers, x30 being where it returns to, and the user
+ * thread pointer. 112 bytes, keeping sp 16-byte aligned. */
 struct thread_stack {
     uint64_t x19, x20, x21, x22, x23, x24, x25, x26, x27, x28;
     uint64_t x29;
     uint64_t x30;
+    uint64_t tpidr_el0;
+    uint64_t unused;
 };
 
 // t's trap frame, at the top of its kernel stack
@@ -54,6 +57,7 @@ void arch_return_to_user(struct task_struct* t, uintptr_t entry, uintptr_t user_
     frame->elr = entry;
     frame->sp = user_sp;
     frame->spsr = 0;
+    write_sysreg(0, tpidr_el0);     // nothing of the old program survives exec
 
     __asm__ __volatile__ ("msr daifset, #2\n"
                           "mov sp, %0\n"
@@ -70,5 +74,6 @@ void arch_init_fork_child(struct task_struct* child) {
     struct thread_stack* ts = (struct thread_stack*)((uintptr_t)frame - sizeof(*ts));
     memset(ts, 0, sizeof(*ts));
     ts->x30 = (uintptr_t)exception_return;
+    ts->tpidr_el0 = read_sysreg(tpidr_el0);     // runs in the parent
     child->self_kstack = ts;
 }

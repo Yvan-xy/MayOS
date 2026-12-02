@@ -186,5 +186,10 @@ static void kb_handler(uint32_t irq UNUSED) {
 }
 
 void keyboard_init(void) {
+    /* A key pressed before now may still sit in the controller: while its
+     * buffer is full it raises no new interrupt. */
+    while (inportb(KB_STAT) & KB_STAT_OBF) {
+        inportb(KB_DATA);
+    }
     irq_register(1, kb_handler);
 }

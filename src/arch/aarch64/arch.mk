@@ -48,7 +48,11 @@ $(BOOT_IMG): $(BUILD)/kernel.elf $(ARCHDIR)/limine.conf
 # The firmware boots from the ESP on virtio-blk-pci; the kernel only drives
 # virtio-mmio, where the filesystem disk is (vda). Both disks are virtio
 # 1.0 (modern), and the ESP is never written, so it uses snapshot=on.
-QEMU_FLAGS = -M virt -cpu cortex-a72 -m 256 -no-reboot -nic none \
+# The firmware, and so the kernel, run at EL1. To run them at EL2 (the
+# kernel then uses VHE): QEMU_MACHINE=virt,virtualization=on QEMU_CPU=max
+QEMU_MACHINE ?= virt
+QEMU_CPU     ?= cortex-a72
+QEMU_FLAGS = -M $(QEMU_MACHINE) -cpu $(QEMU_CPU) -m 256 -no-reboot -nic none \
              -bios $(FIRMWARE) \
              -global virtio-mmio.force-legacy=false \
              -drive if=none,format=raw,file=$(BOOT_IMG),id=esp,snapshot=on \

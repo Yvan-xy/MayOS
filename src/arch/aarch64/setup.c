@@ -62,8 +62,9 @@ void aarch64_main(void) {
     boot_info.disk_count = 0;
 
     char buf[96];
-    sprintf(buf, "aarch64: direct map at %p, kernel loaded at %p\n",
-            (void*)phys_map_base, (void*)kernel_phys_base);
+    sprintf(buf, "aarch64: EL%d, direct map at %p, kernel loaded at %p\n",
+            (int)((read_sysreg(CurrentEL) >> 2) & 3), (void*)phys_map_base,
+            (void*)kernel_phys_base);
     puts(buf);
 
     kernel_main();

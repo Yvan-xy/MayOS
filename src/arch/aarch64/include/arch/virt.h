@@ -18,5 +18,6 @@
 #define VIRT_VIRTIO_IRQ     48              // SPI 16 + n for transport n
 
 #define VIRT_TIMER_IRQ      27              // the EL1 virtual timer (PPI 11)
+#define VIRT_TIMER_EL2_IRQ  26              // the EL2 physical timer (PPI 10)
 
 #endif

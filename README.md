@@ -30,7 +30,9 @@ scripts/dev.sh make ARCH=aarch64 run  # the same for aarch64, in build/aarch64/
 scripts/dev.sh make test-all          # test every architecture
 ```
 
-`ARCH` picks the machine (`x86` by default) for every target. To quit QEMU:
+`ARCH` picks the machine (`x86` by default) for every target. On aarch64 the kernel
+runs at EL1; `QEMU_MACHINE=virt,virtualization=on QEMU_CPU=max` boots the firmware at
+EL2 instead, and the kernel then runs at EL2 with VHE. To quit QEMU:
 
 * x86 (`-display curses`): `Esc` then `2` (QEMU monitor), then type `quit`.
   Console output is also mirrored to COM1 and saved in `build/x86/serial.log`.

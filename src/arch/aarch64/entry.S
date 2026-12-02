@@ -147,17 +147,20 @@ vectors:
 /* ------------------------------------------------------------- threads -- */
 
 /* void switch_to(struct task_struct* cur, struct task_struct* next)
- * Push the callee-saved registers (a struct thread_stack, context.c), save
- * sp in cur->self_kstack (offset 0), and pop next's from its saved sp. */
+ * Push the callee-saved registers and TPIDR_EL0 (which user programs may
+ * set: a struct thread_stack, context.c), save sp in cur->self_kstack
+ * (offset 0), and pop next's from its saved sp. */
     .global switch_to
 switch_to:
-    sub     sp, sp, #96
+    sub     sp, sp, #112
     stp     x19, x20, [sp, #16 * 0]
     stp     x21, x22, [sp, #16 * 1]
     stp     x23, x24, [sp, #16 * 2]
     stp     x25, x26, [sp, #16 * 3]
     stp     x27, x28, [sp, #16 * 4]
     stp     x29, x30, [sp, #16 * 5]
+    mrs     x9, tpidr_el0
+    str     x9, [sp, #16 * 6]
     mov     x9, sp
     str     x9, [x0]
     ldr     x9, [x1]
@@ -168,7 +171,9 @@ switch_to:
     ldp     x25, x26, [sp, #16 * 3]
     ldp     x27, x28, [sp, #16 * 4]
     ldp     x29, x30, [sp, #16 * 5]
-    add     sp, sp, #96
+    ldr     x9, [sp, #16 * 6]
+    msr     tpidr_el0, x9
+    add     sp, sp, #112
     ret
 
 /* Where a new thread's first switch_to "returns" to: call

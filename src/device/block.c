@@ -33,7 +33,12 @@ typedef struct _BOOT_SECTOR {
 struct scan_state {
     uint32_t ext_lba_base;  // the first extended partition's start
     uint8_t p_no, l_no;     // primary and logical partitions found
+    uint8_t records;        // partition tables read so far
 };
+
+/* The MBR and one extended boot record per logical partition: a chain
+ * longer than that (or one that loops) is cut short. */
+#define MAX_RECORDS (1 + MAXIMUM_LOGIC_PARTS_NUM)
 
 static void partition_add(struct block_device* hd, partition* part, uint32_t start,
                           uint32_t sectors, uint32_t number) {
@@ -48,6 +53,10 @@ static void partition_add(struct block_device* hd, partition* part, uint32_t sta
 /* Read the partition table at ext_lba: the MBR (0) or an extended boot
  * record, whose entries are relative to the first extended partition. */
 static void partition_scan(struct block_device* hd, uint32_t ext_lba, struct scan_state* st) {
+    if (st->records >= MAX_RECORDS || st->l_no >= MAXIMUM_LOGIC_PARTS_NUM) {
+        return;
+    }
+    st->records++;
     PBOOT_SECTOR bs = kmalloc(sizeof(BOOT_SECTOR));     // not on the small kernel stack
     if (bs == NULL) {
         PANIC("partition_scan: out of memory");
@@ -57,6 +66,9 @@ static void partition_scan(struct block_device* hd, uint32_t ext_lba, struct sca
     for (part_idx = 0; part_idx < 4; part_idx++) {
         PPARTITION_TABLE_ENREY p = &bs->partition_table[part_idx];
         if (p->partition_type == 0x5) {     // extended partition
+            if (p->start_lba == 0) {
+                continue;   // would point back at the MBR or the first EBR
+            }
             if (st->ext_lba_base == 0) {
                 st->ext_lba_base = p->start_lba;
                 partition_scan(hd, p->start_lba, st);
@@ -65,7 +77,9 @@ static void partition_scan(struct block_device* hd, uint32_t ext_lba, struct sca
             }
         } else if (p->partition_type != 0) {
             if (ext_lba == 0) {
-                ASSERT(st->p_no < 4);
+                if (st->p_no >= 4) {
+                    continue;   // the MBR again, through a broken chain
+                }
                 partition_add(hd, &hd->prim_parts[st->p_no], p->start_lba, p->sector_cnt,
                               st->p_no + 1);
                 st->p_no++;
@@ -87,6 +101,6 @@ void block_register(struct block_device* dev) {
     if (dev->boot_disk) {
         return;
     }
-    struct scan_state st = {0, 0, 0};
+    struct scan_state st = {0, 0, 0, 0};
     partition_scan(dev, 0, &st);
 }

@@ -25,11 +25,13 @@ typedef struct _mem_block_desc {
     list free_list;                 // Free mem_block list
 } mem_block_desc;
 
+/* At the start of each kmalloc page (or run of pages); 16 bytes, so the
+ * blocks after it are 16-byte aligned like any C object needs. */
 typedef struct _arena {
     uint32_t desc_idx;              // which of k_block_descs the arena belongs to
     uint32_t cnt;                   // free blocks, or pages if large
     int large;
-} arena;
+} __attribute__((aligned(16))) arena;
 
 #define DESC_CNT 7                  // Number of descriptors 16 ~ 1024
 

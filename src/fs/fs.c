@@ -65,14 +65,18 @@ static bool mount_partition(list_elem* pelem, intptr_t arg ) {
 }
 
 
-// format partition, create file system
-static void partition_format( PPARTITION part ) {
+// format partition, create file system; false if it is too small for one
+static bool partition_format( PPARTITION part ) {
     uint32_t boot_sector_sects = 1;
     uint32_t super_block_sects = 1;
     // bitmap support maximum 4096 files
     uint32_t inode_bitmap_sects = DIV_ROUND_UP( MAX_FILES_PER_PART, BITS_PER_SECTOR );
     uint32_t inode_table_sects = DIV_ROUND_UP( ( ( sizeof( disk_inode ) * MAX_FILES_PER_PART ) ), SECTOR_SIZE );
     uint32_t used_sects = boot_sector_sects + super_block_sects + inode_bitmap_sects + inode_table_sects;
+    if ( part->sec_cnt < used_sects + 2 * BITS_PER_SECTOR ) {   // room for some data
+        printk( "%s: %d sectors is too small for a filesystem\n", part->name, part->sec_cnt );
+        return false;
+    }
     uint32_t free_sects = part->sec_cnt - used_sects;
 
     /************** calc block bitmap's sectors ***************/
@@ -123,6 +127,9 @@ static void partition_format( PPARTITION part ) {
     uint32_t buf_size = ( sb.block_bitmap_sectors >= sb.inode_bitmap_sectors ? sb.block_bitmap_sectors : sb.inode_bitmap_sectors );
     buf_size = ( buf_size >= sb.inode_table_sectors ? buf_size : sb.inode_table_sectors ) * SECTOR_SIZE;
     uint8_t* buf = ( uint8_t* )kmalloc( buf_size );  // zero set memory
+    if ( buf == NULL ) {
+        PANIC( "partition_format: out of memory" );
+    }
 
     /**************************************
      * 2 init block bitmap and write to sb.block_bitmap_lba *
@@ -192,6 +199,7 @@ static void partition_format( PPARTITION part ) {
     printk( "   root_dir_lba:0x%x\n", sb.data_start_lba );
     printk( "%s format done\n", part->name );
     kfree( buf );
+    return true;
 }
 
 /* Copy the first component of pathname to name_res (a MAX_FILE_NAME_LEN
@@ -992,6 +1000,10 @@ int32_t sys_stat( const char* path, PSTAT buf ) {
 }
 
 
+static bool is_primary( PPARTITION part ) {
+    return part >= part->my_disk->prim_parts && part < part->my_disk->prim_parts + 4;
+}
+
 void filesys_init( void ) {
     // suprt block buffer
     PSUPER_BLOCK sb_buf = ( PSUPER_BLOCK )kmalloc( SECTOR_SIZE );
@@ -1001,7 +1013,9 @@ void filesys_init( void ) {
     }
     printk( "searching filesystem.........\n" );
     /* Every partition of every disk (but the boot disk) holds a MayOS
-     * filesystem: one that doesn't is formatted. */
+     * filesystem: one that doesn't is formatted. The root is the first
+     * primary partition, like sdb1 on the PC. */
+    PPARTITION root = NULL;
     list_elem* elem;
     for ( elem = partition_list.head.next; elem != &partition_list.tail; elem = elem->next ) {
         PPARTITION part = elem2entry( PARTITION, part_tag, elem );
@@ -1011,17 +1025,20 @@ void filesys_init( void ) {
             printk( "%s has filesystem\n", part->name );
         } else {
             printk( "formatting %s's partition %s......\n", part->my_disk->name, part->name );
-            partition_format( part );
+            if ( !partition_format( part ) ) {
+                continue;
+            }
+        }
+        if ( root == NULL || ( is_primary( part ) && !is_primary( root ) ) ) {
+            root = part;
         }
     }
     kfree( sb_buf );
 
-    // mount the first one
-    if ( list_empty( &partition_list ) ) {
-        PANIC( "filesys_init: no disk with a partition for the filesystem" );
+    if ( root == NULL ) {
+        PANIC( "filesys_init: no partition for the filesystem" );
     }
-    list_traversal( &partition_list, mount_partition,
-                    ( intptr_t )elem2entry( PARTITION, part_tag, partition_list.head.next )->name );
+    list_traversal( &partition_list, mount_partition, ( intptr_t )root->name );
 
     open_root_dir( cur_part );
     list_init( &open_dir_handles );

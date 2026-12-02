@@ -58,10 +58,12 @@ void pl011_init(volatile void* base) {
 }
 
 static void uart_irq(uint32_t irq UNUSED) {
+    /* Clear first: a character that arrives while we drain raises the
+     * interrupt again instead of being lost with it. */
+    reg_write(UART_ICR, INT_RX | INT_RT);
     while (!(reg_read(UART_FR) & FR_RXFE)) {
         tty_input(reg_read(UART_DR) & 0xff);
     }
-    reg_write(UART_ICR, INT_RX | INT_RT);
 }
 
 void pl011_input_init(uint32_t irq) {

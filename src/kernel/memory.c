@@ -160,15 +160,12 @@ void mem_init(void) {
     uint32_t ubytes = DIV_ROUND_UP((end - split) / PG_SIZE, 8);
     paddr_t bitmap_bytes = DIV_ROUND_UP(kbytes + ubytes, PG_SIZE) * PG_SIZE;
     paddr_t bitmaps = 0;
-    for (i = 0; i < n; i++) {
-        if (r[i].len >= bitmap_bytes) {
-            bitmaps = r[i].base;
-            break;
-        }
+    for (i = 0; i < n && r[i].len < bitmap_bytes; i++) {
     }
-    if (bitmaps == 0) {
+    if (i == n) {
         PANIC("mem_init: no room for the page bitmaps");
     }
+    bitmaps = r[i].base;
 
     uint8_t* bits = phys_to_virt(bitmaps);
     pool_init(&kernel_pool, start, split, bits);

@@ -25,10 +25,18 @@ struct pid_pool {
 
 
 
+/* Runs when nothing else can: sleeps until an interrupt makes someone
+ * ready. The ready list is checked with interrupts off, so an interrupt
+ * that comes after the check stays pending and ends the sleep. */
 static void idle(void* arg UNUSED) {
     while(1) {
         thread_block(TASK_BLOCKED);
-        arch_idle();    // until an interrupt makes someone ready
+        close_intr();
+        if (list_empty(&thread_ready_list)) {
+            arch_idle();    // returns with interrupts on, after one came
+        } else {
+            open_intr();
+        }
     }
 }
 

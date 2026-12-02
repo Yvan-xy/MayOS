@@ -101,10 +101,17 @@ void fault_handler(struct regs *r) {
 
 
 
-/* Every PIC line is unmasked (irq_remap): registering is all it takes. */
+/* Install the handler, then unmask the line. */
 void irq_register(uint32_t irq, irq_handler_fn* handler) {
     ASSERT(irq < 16);
     irq_routines[irq] = handler;
+    INTR_STATUS old = close_intr();
+    if (irq < 8) {
+        outportb(0x21, inportb(0x21) & ~(1 << irq));
+    } else {
+        outportb(0xA1, inportb(0xA1) & ~(1 << (irq - 8)));
+    }
+    set_intr_status(old);
 }
 
 static void pic_init(void) {
@@ -132,11 +139,10 @@ static void irq_remap(void) {
     outportb(0x21, 0x01);   // Master ICW4, 8086 mode, normal EOI
     outportb(0xA1, 0x01);   // Slave  ICW4, 8086 mode, normal EOI
 
-    /* Open all IR */
-    // outportb(0x21, 0xfe);
-    // outportb(0xA1, 0xff);
-    outportb(0x21, 0x0);
-    outportb(0xA1, 0x0);
+    /* Every line masked until a driver registers for it, except IR2,
+     * where the slave is connected. */
+    outportb(0x21, 0xfb);
+    outportb(0xA1, 0xff);
 }
 
 /* We first remap the interrupt controllers, and then we install
