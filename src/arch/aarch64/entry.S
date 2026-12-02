@@ -146,13 +146,74 @@ vectors:
 
 /* ------------------------------------------------------------- threads -- */
 
+/* The FP/SIMD registers, as a struct fpsimd_state (context.c) at \reg:
+ * q0-q31, then FPCR and FPSR. Uses x10 and x11. The kernel itself never
+ * uses these registers (-mgeneral-regs-only), so while a thread is in the
+ * kernel they still hold its program's values. */
+    .macro fpsimd_save_to reg
+    stp     q0, q1, [\reg, #32 * 0]
+    stp     q2, q3, [\reg, #32 * 1]
+    stp     q4, q5, [\reg, #32 * 2]
+    stp     q6, q7, [\reg, #32 * 3]
+    stp     q8, q9, [\reg, #32 * 4]
+    stp     q10, q11, [\reg, #32 * 5]
+    stp     q12, q13, [\reg, #32 * 6]
+    stp     q14, q15, [\reg, #32 * 7]
+    stp     q16, q17, [\reg, #32 * 8]
+    stp     q18, q19, [\reg, #32 * 9]
+    stp     q20, q21, [\reg, #32 * 10]
+    stp     q22, q23, [\reg, #32 * 11]
+    stp     q24, q25, [\reg, #32 * 12]
+    stp     q26, q27, [\reg, #32 * 13]
+    stp     q28, q29, [\reg, #32 * 14]
+    stp     q30, q31, [\reg, #32 * 15]
+    mrs     x10, fpcr
+    mrs     x11, fpsr
+    str     x10, [\reg, #512]
+    str     x11, [\reg, #520]
+    .endm
+
+    .macro fpsimd_load_from reg
+    ldp     q0, q1, [\reg, #32 * 0]
+    ldp     q2, q3, [\reg, #32 * 1]
+    ldp     q4, q5, [\reg, #32 * 2]
+    ldp     q6, q7, [\reg, #32 * 3]
+    ldp     q8, q9, [\reg, #32 * 4]
+    ldp     q10, q11, [\reg, #32 * 5]
+    ldp     q12, q13, [\reg, #32 * 6]
+    ldp     q14, q15, [\reg, #32 * 7]
+    ldp     q16, q17, [\reg, #32 * 8]
+    ldp     q18, q19, [\reg, #32 * 9]
+    ldp     q20, q21, [\reg, #32 * 10]
+    ldp     q22, q23, [\reg, #32 * 11]
+    ldp     q24, q25, [\reg, #32 * 12]
+    ldp     q26, q27, [\reg, #32 * 13]
+    ldp     q28, q29, [\reg, #32 * 14]
+    ldp     q30, q31, [\reg, #32 * 15]
+    ldr     x10, [\reg, #512]
+    ldr     x11, [\reg, #520]
+    msr     fpcr, x10
+    msr     fpsr, x11
+    .endm
+
+/* void fpsimd_save(struct fpsimd_state* s), void fpsimd_load(const ... s) */
+    .global fpsimd_save
+fpsimd_save:
+    fpsimd_save_to x0
+    ret
+
+    .global fpsimd_load
+fpsimd_load:
+    fpsimd_load_from x0
+    ret
+
 /* void switch_to(struct task_struct* cur, struct task_struct* next)
- * Push the callee-saved registers and TPIDR_EL0 (which user programs may
- * set: a struct thread_stack, context.c), save sp in cur->self_kstack
- * (offset 0), and pop next's from its saved sp. */
+ * Push a struct thread_stack (context.c): the callee-saved registers,
+ * TPIDR_EL0 and the FP/SIMD registers, which belong to user programs. Save
+ * sp in cur->self_kstack (offset 0), and pop next's from its saved sp. */
     .global switch_to
 switch_to:
-    sub     sp, sp, #112
+    sub     sp, sp, #THREAD_STACK_SIZE
     stp     x19, x20, [sp, #16 * 0]
     stp     x21, x22, [sp, #16 * 1]
     stp     x23, x24, [sp, #16 * 2]
@@ -161,19 +222,23 @@ switch_to:
     stp     x29, x30, [sp, #16 * 5]
     mrs     x9, tpidr_el0
     str     x9, [sp, #16 * 6]
+    add     x9, sp, #THREAD_STACK_FP
+    fpsimd_save_to x9
     mov     x9, sp
     str     x9, [x0]
     ldr     x9, [x1]
     mov     sp, x9
+    add     x9, sp, #THREAD_STACK_FP
+    fpsimd_load_from x9
+    ldr     x9, [sp, #16 * 6]
+    msr     tpidr_el0, x9
     ldp     x19, x20, [sp, #16 * 0]
     ldp     x21, x22, [sp, #16 * 1]
     ldp     x23, x24, [sp, #16 * 2]
     ldp     x25, x26, [sp, #16 * 3]
     ldp     x27, x28, [sp, #16 * 4]
     ldp     x29, x30, [sp, #16 * 5]
-    ldr     x9, [sp, #16 * 6]
-    msr     tpidr_el0, x9
-    add     sp, sp, #112
+    add     sp, sp, #THREAD_STACK_SIZE
     ret
 
 /* Where a new thread's first switch_to "returns" to: call

@@ -48,9 +48,38 @@ void x86_main(uint32_t loader_info_phys) {
     kernel_main();
 }
 
+#define CR0_MP          (1 << 1)    // wait/fwait honour TS
+#define CR0_EM          (1 << 2)    // no x87: emulate (trap) it
+#define CR0_TS          (1 << 3)    // task switched: trap FPU use
+#define CR0_NE          (1 << 5)    // x87 errors as #MF, not the PIC's IRQ13
+#define CR4_OSFXSR      (1 << 9)    // fxsave/fxrstor and SSE
+#define CR4_OSXMMEXCPT  (1 << 10)   // SSE errors as #XM
+#define CPUID_FXSR      (1 << 24)
+#define CPUID_SSE       (1 << 25)
+
+/* User programs may use the x87 and SSE: switch_to saves their state with
+ * fxsave (the kernel itself doesn't touch them). */
+static void fpu_init(void) {
+    uint32_t eax = 1, ebx, ecx, edx;
+    __asm__ __volatile__ ("cpuid" : "+a" (eax), "=b" (ebx), "=c" (ecx), "=d" (edx));
+    if (!(edx & CPUID_FXSR)) {
+        PANIC("fpu_init: the CPU has no fxsave");
+    }
+
+    uint32_t cr0, cr4;
+    __asm__ __volatile__ ("movl %%cr0, %0" : "=r" (cr0));
+    cr0 = (cr0 & ~(CR0_EM | CR0_TS)) | CR0_MP | CR0_NE;
+    __asm__ __volatile__ ("movl %0, %%cr0" : : "r" (cr0));
+    __asm__ __volatile__ ("movl %%cr4, %0" : "=r" (cr4));
+    cr4 |= CR4_OSFXSR | ((edx & CPUID_SSE) ? CR4_OSXMMEXCPT : 0);
+    __asm__ __volatile__ ("movl %0, %%cr4" : : "r" (cr4));
+    __asm__ __volatile__ ("fninit");
+}
+
 void arch_init(void) {
     gdt_init();
     idt_install();      // exceptions, the PIC's IRQs, int 0x80
+    fpu_init();
 }
 
 void arch_init_devices(void) {

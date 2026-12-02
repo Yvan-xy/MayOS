@@ -10,10 +10,11 @@ OBJCOPY := $(CROSS)objcopy
 STRIP   := $(CROSS)strip
 QEMU    := qemu-system-aarch64
 
-# No FP/SIMD registers, in the kernel or in programs: switch_to doesn't
-# save them (and CPACR_EL1 traps their use). No libgcc helpers for atomics.
-ARCH_CFLAGS        := -mgeneral-regs-only -mno-outline-atomics -fno-pie
-ARCH_KERNEL_CFLAGS :=
+# Programs may use FP/SIMD: switch_to saves those registers. The kernel
+# doesn't use them, so they still hold the program's values while it runs
+# a syscall or an interrupt. No libgcc helpers for atomics.
+ARCH_CFLAGS        := -mno-outline-atomics -fno-pie
+ARCH_KERNEL_CFLAGS := -mgeneral-regs-only
 KERNEL_LDFLAGS     := -z max-page-size=4096
 USER_LDFLAGS       := -z max-page-size=4096
 

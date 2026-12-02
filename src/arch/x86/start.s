@@ -2,10 +2,11 @@
 [BITS 32]
 global __start
 
-__start:
-    mov esp, 0xc009f000     ; This points the stack to our new stack area
+KSTACK_SIZE equ 8192        ; arch/layout.h
 
-    ; .bss isn't part of kernel.bin: zero it before any C code runs.
+__start:
+    ; .bss isn't part of kernel.bin: zero it before any C code runs (this
+    ; uses no stack, so the loader's will do).
     extern __bss_start, __bss_end
     mov edi, __bss_start
     mov ecx, __bss_end
@@ -13,6 +14,8 @@ __start:
     xor eax, eax
     cld
     rep stosb
+
+    mov esp, boot_stack + KSTACK_SIZE   ; the main thread's stack
 
     jmp stublet
 
@@ -192,27 +195,47 @@ syscall_stub:
     jmp intr_exit
 
 
+; void switch_to(struct task_struct* cur, struct task_struct* next)
+; Push the callee-saved registers (struct thread_stack, context.c), then
+; save the x87/SSE state, which belongs to user programs (the kernel
+; doesn't use it), in a 16-byte aligned struct fx_area below them that
+; points back at them. cur->self_kstack (offset 0) gets the fx_area.
+FX_AREA_SIZE equ 528            ; 512 for fxsave, then the pointer back
+
 global switch_to
 switch_to:
-    push esi 
+    push esi
     push edi
     push ebx
     push ebp
+    mov edx, esp
+    sub esp, FX_AREA_SIZE
+    and esp, 0xfffffff0
+    fxsave [esp]
+    mov [esp + 512], edx
 
-    mov eax, [esp + 20] ; Get param in stack -- cur
-    mov [eax], esp      ; save esp to cur.self_kstack
+    mov eax, [edx + 20]         ; cur
+    mov [eax], esp
+    mov eax, [edx + 24]         ; next
+    mov esp, [eax]
 
-    mov eax, [esp + 24]
-    mov esp, [eax]      ; Recover the stack
-
+    fxrstor [esp]
+    mov esp, [esp + 512]
     pop ebp
     pop ebx
     pop edi
-    pop esi 
+    pop esi
     ret
 
 
 
+
+; The main thread's PCB and stack: aligned like every other thread's, so
+; running_thread() finds it from esp.
+section .bss nobits alloc noexec write align=8192
+global boot_stack
+boot_stack:
+    resb KSTACK_SIZE
 
 ; No executable stack needed (silences the linker warning).
 section .note.GNU-stack noalloc noexec nowrite progbits

@@ -125,8 +125,10 @@ Programs see the headers in `src/user/include` (`stdio.h`, `stdlib.h`, `string.h
 `unistd.h`, `dirent.h`, `assert.h`) and `src/include/common`, which the kernel shares:
 freestanding C headers and the syscall ABI (`<mayos/syscall.h>`, `<mayos/fs.h>`). They
 never include kernel headers. The console understands ANSI colour codes
-(`printf("\033[32mgreen\033[0m")`). On aarch64, programs are built without FP/SIMD
-registers (`-mgeneral-regs-only`): the kernel doesn't save them.
+(`printf("\033[32mgreen\033[0m")`). Programs may use floating point and SIMD: the
+kernel saves those registers when it switches threads (x87/SSE with `fxsave` on x86,
+`q0`-`q31` with FPCR/FPSR on aarch64); fork copies them and exec resets them. The
+kernel itself is built with `-mgeneral-regs-only` and never touches them.
 
 
 ### License

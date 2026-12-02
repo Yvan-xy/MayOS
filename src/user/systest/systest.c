@@ -5,6 +5,7 @@
  *   /bin/systest proc       only the process tests (fork, wait, exec, faults)
  *   /bin/systest fault      dereference NULL; the kernel should kill only this process
  *   /bin/systest args ...   (used by the exec test) check the argv it was given
+ *   /bin/systest fpreset    (used by the FP test) exit 42 if the FP state is the default
  *
  * Prints "FAIL ..." for each failed check and finishes with
  * "systest done: N passed, M failed". The exit status is the failure count.
@@ -492,6 +493,67 @@ static void test_user_fault(void) {
     CHECK("faulting child is killed", pid > 0 && wait(&status) == pid && status == -1);
 }
 
+/* Some floating-point work; the same code gives the same bits every time.
+ * Not inlined, so both callers really run the same instructions. */
+static __attribute__((noinline)) double fp_work(double seed, int n) {
+    double x = seed, acc = 0;
+    int i;
+    for (i = 0; i < n; i++) {
+        x = x * 1.0000001 + 0.5;
+        acc += x / (i + 1);
+    }
+    return acc;
+}
+
+/* FP state is per process: fork copies it, exec resets it, and it
+ * survives another process changing its own. The parent blocks in wait(),
+ * so the child surely runs in between. */
+static void test_fp_state(void) {
+    test_fp_set_rounding(TEST_ROUND_TO_ZERO);
+    int pid = fork();
+    if (pid == 0) {
+        int inherited = test_fp_get_rounding() == TEST_ROUND_TO_ZERO;
+        test_fp_set_rounding(TEST_ROUND_UP);
+        fp_work(3.0, 1000);
+        exit(inherited ? 0 : 1);
+    }
+    int status = -1;
+    CHECK("fork copies the FP state", pid > 0 && wait(&status) == pid && status == 0);
+    CHECK("FP state survives another process", test_fp_get_rounding() == TEST_ROUND_TO_ZERO);
+    test_fp_set_rounding(0);
+
+    pid = fork();
+    if (pid == 0) {
+        test_fp_set_rounding(TEST_ROUND_TO_ZERO);
+        const char* argv[] = {"/bin/systest", "fpreset", NULL};
+        execv("/bin/systest", argv);
+        exit(1);
+    }
+    CHECK("exec resets the FP state", pid > 0 && wait(&status) == pid && status == 42);
+}
+
+/* Floating point works, and a program's FP registers survive the timer
+ * switching to another process that uses them too, if the two loops are
+ * long enough to be preempted (that depends on the emulator's speed). */
+static void test_fp(void) {
+    volatile double a = 1.5;
+    CHECK("floating point works", a * 2.0 == 3.0);
+    test_fp_state();
+
+    const int n = 1000000;
+    double want_parent = fp_work(1.0, n);
+    double want_child = fp_work(2.0, n);
+    int pid = fork();
+    if (pid == 0) {
+        exit(fp_work(2.0, n) == want_child ? 0 : 1);
+    }
+    double got = fp_work(1.0, n);
+    int status = -1;
+    CHECK("parent's FP registers survive switches", got == want_parent);
+    CHECK("child's FP registers survive switches",
+          pid > 0 && wait(&status) == pid && status == 0);
+}
+
 static void test_large_stdout_write(void) {
     char buf[1300];
     int i;
@@ -543,6 +605,9 @@ int main(int argc, char** argv) {
     if (argc >= 2 && !strcmp(argv[1], "args")) {
         return check_args(argc, argv);
     }
+    if (argc >= 2 && !strcmp(argv[1], "fpreset")) {
+        return test_fp_get_rounding() == 0 ? 42 : 1;
+    }
     if (argc >= 2 && !strcmp(argv[1], "dirfill")) {
         test_dirfill();
         return report();
@@ -582,6 +647,7 @@ int main(int argc, char** argv) {
     CHECK("bad open flags are rejected", open("/logo.txt", 0x80) == -1);
     test_dirs();
     process_tests();
+    test_fp();
     test_large_stdout_write();
     return report();
 }

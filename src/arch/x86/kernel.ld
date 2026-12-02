@@ -34,8 +34,8 @@ SECTIONS {
 
     __kernel_end = .;
 
-    /* kernel/memory.c keeps the page allocator bitmaps at 0xc009a000. */
-    ASSERT(__kernel_end <= 0xc009a000, "kernel overlaps the memory bitmaps at 0xc009a000")
+    /* The BIOS's extended data area is just below 0xa0000. */
+    ASSERT(__kernel_end <= 0xc009f000, "the kernel overlaps the BIOS data below 0xa0000")
 
     /DISCARD/ : {
         *(.comment)

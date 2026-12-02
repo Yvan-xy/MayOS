@@ -10,7 +10,9 @@ NASM    := nasm
 QEMU    := qemu-system-i386
 
 ARCH_CFLAGS        := -m32 -fno-pie
-ARCH_KERNEL_CFLAGS :=
+# The kernel leaves the x87/SSE registers to user programs (switch_to
+# saves them).
+ARCH_KERNEL_CFLAGS := -mgeneral-regs-only
 # kernel.bin is a flat image: the ELF's segment permissions don't matter.
 KERNEL_LDFLAGS     := -m elf_i386 --no-warn-rwx-segments
 USER_LDFLAGS       := -m elf_i386

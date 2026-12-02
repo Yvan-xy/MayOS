@@ -10,14 +10,14 @@
  *                              PHYS_MAP_MAX. The kernel image is in it (it
  *                              is loaded at physical 0x1500).
  * Physical:
- *   0 .. 1 MB                  kernel image, boot stack, BIOS
+ *   0 .. 1 MB                  kernel image (with the boot stack), BIOS
  *   0x100000                   the kernel's page directory, then the 255
  *                              page tables of the direct map
  *   2 MB ..                    usable RAM, managed by kernel/memory.c
  */
 
 #define PG_SIZE             4096
-#define KSTACK_SIZE         PG_SIZE         // PCB at the bottom, stack above
+#define KSTACK_SIZE         (2 * PG_SIZE)   // PCB at the bottom, stack above (start.s too)
 
 #define KERNEL_VIRT_BASE    0xc0000000
 #define PHYS_MAP_BASE       KERNEL_VIRT_BASE

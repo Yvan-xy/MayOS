@@ -24,7 +24,31 @@ struct thread_stack {
     void* func_arg;
 };
 
-// t's trap frame, at the top of its PCB page
+/* The x87/SSE state of a switched-out thread, right below its
+ * thread_stack (switch_to, start.s): fxsave needs 16-byte alignment. */
+struct fx_area {
+    uint8_t fxsave[512];
+    struct thread_stack* gpr_frame;     // the thread_stack above
+    uint8_t unused[12];
+} __attribute__((aligned(16)));
+
+_Static_assert(sizeof(struct fx_area) == 528, "start.s's FX_AREA_SIZE");
+
+/* A new program's FPU state, as after fninit: all exceptions masked,
+ * round to nearest (control word 0x037f, MXCSR 0x1f80). */
+static const struct fx_area fx_reset = {
+    .fxsave = { [0] = 0x7f, [1] = 0x03, [24] = 0x80, [25] = 0x1f },
+};
+
+// the fx_area for the thread_stack at ts
+static struct fx_area* fx_below(struct thread_stack* ts) {
+    struct fx_area* fx = (struct fx_area*)
+        (((uintptr_t)ts - sizeof(struct fx_area)) & ~(uintptr_t)15);
+    fx->gpr_frame = ts;
+    return fx;
+}
+
+// t's trap frame, at the top of its kernel stack
 static struct regs* trap_frame(struct task_struct* t) {
     return (struct regs*)((uintptr_t)t + KSTACK_SIZE - sizeof(struct regs));
 }
@@ -47,6 +71,10 @@ void arch_init_thread_stack(struct task_struct* t, thread_entry* entry,
     ts->unused_retaddr = NULL;
     ts->function = function;
     ts->func_arg = arg;
+
+    struct fx_area* fx = fx_below(ts);
+    memcpy(fx->fxsave, fx_reset.fxsave, sizeof(fx->fxsave));
+    t->self_kstack = fx;
 }
 
 void arch_init_user_frame(struct task_struct* t) {
@@ -68,6 +96,7 @@ void arch_return_to_user(struct task_struct* t, uintptr_t entry, uintptr_t user_
     frame->ecx = argc;
     frame->eip = entry;
     frame->useresp = user_sp;
+    __asm__ __volatile__ ("fxrstor %0" : : "m" (fx_reset));    // a fresh FPU for the program
 
     __asm__ __volatile__ ("movl %0, %%esp; jmp intr_exit" : : "g" (frame) : "memory");
     __builtin_unreachable();
@@ -82,5 +111,9 @@ void arch_init_fork_child(struct task_struct* child) {
     struct thread_stack* ts = (struct thread_stack*)((uintptr_t)frame - 5 * sizeof(uint32_t));
     ts->ebp = ts->ebx = ts->edi = ts->esi = 0;
     ts->eip = (thread_entry*)intr_exit;
-    child->self_kstack = ts;
+
+    // this runs in the parent: the FPU holds its program's state
+    struct fx_area* fx = fx_below(ts);
+    __asm__ __volatile__ ("fxsave %0" : "=m" (fx->fxsave));
+    child->self_kstack = fx;
 }

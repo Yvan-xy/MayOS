@@ -44,8 +44,13 @@ static volatile uint64_t requests_end[] = LIMINE_REQUESTS_END_MARKER;
 
 struct boot_info boot_info;
 
+#define CPACR_FPEN_NONE (3UL << 20)     // FP/SIMD trap at neither EL0 nor EL1
+
 void aarch64_main(void) {
     write_sysreg(vectors, vbar_el1);
+    /* User programs may use FP/SIMD (switch_to saves it); the kernel
+     * itself is built not to. */
+    write_sysreg(CPACR_FPEN_NONE, cpacr_el1);
     __asm__ __volatile__ ("isb");
 
     /* Nothing can be printed before our page tables map the UART. */

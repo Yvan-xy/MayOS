@@ -11,7 +11,8 @@
 
 // ESR_EL1.EC: the exception class
 #define EC_UNKNOWN      0x00
-#define EC_FP           0x07    // FP/SIMD use: CPACR_EL1 traps it
+#define EC_FP           0x07    // FP/SIMD use while CPACR_EL1 traps it
+#define EC_SVE          0x19    // SVE use: we don't enable it
 #define EC_SVC64        0x15
 #define EC_IABT_LOW     0x20
 #define EC_IABT_CUR     0x21
@@ -25,6 +26,7 @@ static const char* ec_name(uint32_t ec) {
     switch (ec) {
     case EC_UNKNOWN:  return "Undefined Instruction";
     case EC_FP:       return "FP/SIMD Instruction";
+    case EC_SVE:      return "SVE Instruction";
     case EC_IABT_LOW:
     case EC_IABT_CUR: return "Instruction Abort";
     case EC_PC_ALIGN: return "PC Alignment Fault";
