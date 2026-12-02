@@ -193,6 +193,11 @@ class Session:
             self._drain_monitor()
 
     def type_line(self, line):
+        if self.serial_input:   # a terminal sends the characters themselves
+            for ch in line + "\r":
+                os.write(self.proc.stdin.fileno(), ch.encode("latin-1"))
+                time.sleep(0.01)
+            return
         for ch in line + "\n":
             self._send_key(key_name(ch))
             time.sleep(0.03)

@@ -5,7 +5,7 @@
 #include <kernel/memory.h>
 #include <stdint.h>
 #include <system.h>
-#include <arch/context.h>     // thread_func, running_thread, switch_to
+#include <kernel/context.h>     // thread_func, running_thread, switch_to
 
 typedef uint16_t pid_t;
 
@@ -55,6 +55,11 @@ struct task_struct {
 };
 
 #define STACK_MAGIC 0x19870916
+
+/* A PCB and its kernel stack: KSTACK_SIZE bytes, aligned to their size so
+ * running_thread() finds the PCB from the stack pointer. */
+struct task_struct* task_alloc(void);
+void task_free(struct task_struct* t);
 
 struct task_struct* thread_start(char* name, int prio,
                                  thread_func function, void* args);

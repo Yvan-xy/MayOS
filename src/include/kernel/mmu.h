@@ -5,6 +5,8 @@
  * (src/arch/<arch>/). The arch's <arch/layout.h> defines:
  *
  *   PG_SIZE              the page size (4096 everywhere so far)
+ *   KSTACK_SIZE          a thread's PCB and kernel stack: a power-of-two
+ *                        number of pages, aligned to its size
  *   PHYS_MAP_BASE        where physical memory starts in the direct map:
  *                        usable RAM at physical address p is mapped, for
  *                        the kernel only, at PHYS_MAP_BASE + p in every
@@ -12,8 +14,8 @@
  *   virt_to_phys(v)      the physical address of a kernel address
  *                        (direct map or kernel image)
  *   USER_VADDR_START     lowest address a program may be loaded at
- *   USER_STACK_PAGE      the user stack: one page, ending at
- *   USER_STACK_TOP       ... this address
+ *   USER_STACK_BOTTOM    the user stack: [USER_STACK_BOTTOM, USER_STACK_TOP),
+ *   USER_STACK_TOP       mapped by exec
  *   USER_HEAP_LIMIT      brk may not go past this (leaves a guard page)
  *   USER_SPACE_END       user space is [0, USER_SPACE_END)
  */

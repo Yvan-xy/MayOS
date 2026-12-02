@@ -6,15 +6,17 @@
  * Headers, in src/arch/<arch>/include/arch/:
  *   layout.h    the memory map (see kernel/mmu.h)
  *   cpu.h       arch_intr_enable/disable/enabled, arch_idle, arch_halt,
- *               arch_dma_barrier
- *   context.h   thread stacks and trap frames: running_thread, switch_to,
- *               arch_init_thread_stack, arch_init_user_frame,
- *               arch_return_to_user, arch_init_fork_child
+ *               arch_dma_barrier, arch_sync_icache
+ *   regs.h      struct regs, the trap frame
  *   elf.h       ELF_CLASS and ELF_MACHINE of its programs
  * Functions:
  *   kernel/mmu.h        page tables
+ *   kernel/context.h    thread stacks, trap frames, switch_to
  *   kernel/interrupt.h  irq_register
  *   below               start-up
+ * And src/arch/<arch>/arch.mk for the build (see the top Makefile), and
+ * src/user/arch/<arch>/ for user programs: crt0, syscall_arch.h and
+ * systest's arch_test.h.
  * Boot: the arch's entry code sets up the direct map and the console
  * outputs, fills in boot_info and calls kernel_main().
  */

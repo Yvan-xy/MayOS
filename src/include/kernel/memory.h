@@ -44,6 +44,7 @@ void free_frame(paddr_t pa);
 /* Physically contiguous kernel pages, zeroed, at their direct-map address.
  * NULL if there aren't enough. */
 void* get_kernel_pages(uint32_t pg_cnt);
+void* get_kernel_pages_aligned(uint32_t pg_cnt, uint32_t align);  // align: pages, a power of two
 void free_kernel_pages(void* vaddr, uint32_t pg_cnt);
 
 /* Kernel memory, the same in every address space. Use it for anything
@@ -55,7 +56,7 @@ void kfree(void* ptr);
 bool user_page_add(struct task_struct* t, uintptr_t va);      // map a new zeroed page; false if no memory
 void user_page_remove(struct task_struct* t, uintptr_t va);   // unmap and free, if mapped
 bool user_page_present(struct task_struct* t, uintptr_t va);
-void user_pages_release(struct task_struct* t, uintptr_t keep_va);    // all of them except keep_va (0: all)
+void user_pages_release(struct task_struct* t, bool keep_stack);    // exec keeps the stack, exit doesn't
 bool user_pages_copy(struct task_struct* from, struct task_struct* to);     // false if out of memory
 
 uintptr_t sys_brk(uintptr_t new_brk);

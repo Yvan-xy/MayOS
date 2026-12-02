@@ -9,17 +9,15 @@
 #include <dev/console.h>
 #include <kernel/interrupt.h>
 
-/* Thread function of a new user process: set up the frame that enters ring
- * 3 at the top of the PCB page, then load the program at path_ into the
- * process with execv, which returns to user mode through that frame. */
+/* Thread function of a new user process: set up the frame that enters
+ * user mode at the top of the kernel stack, then load the program at path_
+ * into the process with execv, which maps the user stack and returns to
+ * user mode through that frame. */
 void start_process(void* path_) {
     const char* path = path_;
     struct task_struct* cur = running_thread();
 
     arch_init_user_frame(cur);
-    if (!user_page_add(cur, USER_STACK_PAGE)) {
-        PANIC("start_process: no memory for the user stack");
-    }
 
     const char* argv[] = {path, NULL};
     sys_execv(path, argv);     // only returns if the program can't be loaded
@@ -34,7 +32,7 @@ void start_process(void* path_) {
 // schedule it yet (see process_start)
 struct task_struct* process_create(const char* path, char* name) {
     // PCB allocated in kernel memory pool
-    struct task_struct* thread = get_kernel_pages(1);
+    struct task_struct* thread = task_alloc();
     if (thread == NULL) {
         return NULL;
     }

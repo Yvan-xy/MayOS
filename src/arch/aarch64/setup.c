@@ -1,0 +1,84 @@
+/* aarch64 entry from Limine (entry.S _start): take what the boot loader
+ * found, set up our page tables and the console, fill in boot_info and
+ * start the kernel. Also the arch's start-up hooks (kernel/arch.h). */
+#include <system.h>
+#include <limine.h>
+#include <lib/debug.h>
+#include <lib/printk.h>
+#include <arch/cpu.h>
+#include <arch/mmu.h>
+#include <arch/virt.h>
+#include <dev/pl011.h>
+#include <dev/virtio.h>
+#include <kernel/arch.h>
+#include <kernel/boot_info.h>
+
+void gic_init(void);
+void arm_timer_init(void);
+extern char vectors[];
+
+/* Requests to Limine (PROTOCOL.md), found between the two markers. */
+__attribute__((used, section(".limine_requests_start")))
+static volatile uint64_t requests_start[] = LIMINE_REQUESTS_START_MARKER;
+
+__attribute__((used, section(".limine_requests")))
+static volatile uint64_t base_revision[] = LIMINE_BASE_REVISION(6);
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_hhdm_request hhdm_request = {
+    .id = LIMINE_HHDM_REQUEST_ID, .revision = 0,
+};
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_memmap_request memmap_request = {
+    .id = LIMINE_MEMMAP_REQUEST_ID, .revision = 0,
+};
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_executable_address_request executable_request = {
+    .id = LIMINE_EXECUTABLE_ADDRESS_REQUEST_ID, .revision = 0,
+};
+
+__attribute__((used, section(".limine_requests_end")))
+static volatile uint64_t requests_end[] = LIMINE_REQUESTS_END_MARKER;
+
+struct boot_info boot_info;
+
+void aarch64_main(void) {
+    write_sysreg(vectors, vbar_el1);
+    __asm__ __volatile__ ("isb");
+
+    /* Nothing can be printed before our page tables map the UART. */
+    if (!LIMINE_BASE_REVISION_SUPPORTED(base_revision) || hhdm_request.response == NULL
+            || memmap_request.response == NULL || executable_request.response == NULL
+            || executable_request.response->virtual_base != KERNEL_VIRT_BASE) {
+        arch_halt();
+    }
+    phys_map_base = hhdm_request.response->offset;
+    kernel_phys_base = executable_request.response->physical_base;
+
+    mmu_init(memmap_request.response);
+    pl011_init(phys_to_virt(VIRT_UART_BASE));
+    boot_info.disk_count = 0;
+
+    char buf[96];
+    sprintf(buf, "aarch64: direct map at %p, kernel loaded at %p\n",
+            (void*)phys_map_base, (void*)kernel_phys_base);
+    puts(buf);
+
+    kernel_main();
+}
+
+void arch_init(void) {
+    gic_init();
+}
+
+void arch_init_devices(void) {
+    arm_timer_init();
+    pl011_input_init(VIRT_UART_IRQ);
+    int i;
+    for (i = 0; i < VIRT_VIRTIO_COUNT; i++) {
+        virtio_mmio_probe(phys_to_virt(VIRT_VIRTIO_BASE + i * VIRT_VIRTIO_STRIDE),
+                          VIRT_VIRTIO_IRQ + i);
+    }
+}

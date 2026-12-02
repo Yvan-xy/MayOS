@@ -10,7 +10,7 @@
 /* Free user's resource: memory (the top-level page table goes when the
  * parent reaps it, see thread_exit), opened files and directories. */
 static void release_prog_resource(struct task_struct* release_thread) {
-    user_pages_release(release_thread, 0);
+    user_pages_release(release_thread, false);
     close_dir_handles(release_thread->pid);
 
     /* Close the opened files. */

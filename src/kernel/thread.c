@@ -121,7 +121,7 @@ void init_thread(struct task_struct* pthread, char* name, int prio) {
         pthread->status = TASK_READY;
     }
 
-    pthread->self_kstack = (void*)((uintptr_t)pthread + PG_SIZE);
+    pthread->self_kstack = (void*)((uintptr_t)pthread + KSTACK_SIZE);
     pthread->priority = prio;
     pthread->ticks = prio;
     pthread->elapsed_ticks = 0;
@@ -140,10 +140,18 @@ void init_thread(struct task_struct* pthread, char* name, int prio) {
     pthread->stack_magic = STACK_MAGIC;
 }
 
+struct task_struct* task_alloc(void) {
+    return get_kernel_pages_aligned(KSTACK_SIZE / PG_SIZE, KSTACK_SIZE / PG_SIZE);
+}
+
+void task_free(struct task_struct* t) {
+    free_kernel_pages(t, KSTACK_SIZE / PG_SIZE);
+}
+
 /* Start a thread in kernel, add the thread to the ready list. */
 struct task_struct* thread_start(char* name, int prio,
                                  thread_func function, void* args) {
-    struct task_struct* thread = get_kernel_pages(1);
+    struct task_struct* thread = task_alloc();
     init_thread(thread, name, prio);
     thread_create(thread, function, args);
 
@@ -190,7 +198,7 @@ void thread_exit(struct task_struct* thread_over, bool need_schedule) {
 
     /* Collect PCB's page. */
     if (thread_over != main_thread) {
-        free_kernel_pages(thread_over, 1);
+        task_free(thread_over);
     }
 
     /* Return pid */

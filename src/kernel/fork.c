@@ -11,9 +11,9 @@
 /* Copy the parent's PCB and kernel stack, and give the child its own pid. */
 static void copy_pcb_stack0(struct task_struct* child_thread,
                             struct task_struct* parent_thread) {
-    /* Copy the whole page: the child starts with the parent's fields,
-     * including its heap bounds (the heap pages are copied too). */
-    memcpy(child_thread, parent_thread, PG_SIZE);
+    /* Copy the PCB and kernel stack: the child starts with the parent's
+     * fields, including its heap bounds (the heap pages are copied too). */
+    memcpy(child_thread, parent_thread, KSTACK_SIZE);
 
     child_thread->pid = fork_pid();
     child_thread->elapsed_ticks = 0;
@@ -60,7 +60,7 @@ static int32_t copy_process(struct task_struct* child_thread,
 
     // 3. copy user memory
     if ( !user_pages_copy( parent_thread, child_thread ) ) {
-        user_pages_release( child_thread, 0 );
+        user_pages_release( child_thread, false );
         arch_pgd_destroy( pgdir );
         release_pid( child_thread->pid );
         return -1;
@@ -80,13 +80,13 @@ int32_t sys_fork( void ) {
     struct task_struct* parent_thread = running_thread();
     ASSERT( parent_thread->pgdir != NULL );
 
-    struct task_struct* child_thread = get_kernel_pages(1);  // create PCB for child process
+    struct task_struct* child_thread = task_alloc();  // create PCB for child process
     if ( child_thread == NULL ) {
         return -1;
     }
 
     if ( copy_process( child_thread, parent_thread ) == -1 ) {
-        free_kernel_pages( child_thread, 1 );
+        task_free( child_thread );
         printk( "fork: out of memory\n" );
         return -1;
     }

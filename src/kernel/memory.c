@@ -83,10 +83,21 @@ static void pool_mark(struct pool* p, paddr_t start, paddr_t end, int used) {
     }
 }
 
-/* cnt contiguous pages; 0 if there's no such run. */
-static paddr_t pool_alloc(struct pool* p, uint32_t cnt) {
+/* cnt contiguous pages, the first aligned to `align` pages (a power of
+ * two); 0 if there's no such run. */
+static paddr_t pool_alloc(struct pool* p, uint32_t cnt, uint32_t align) {
     lock_acquire(&p->lock);
-    int idx = bitmap_scan(&p->pool_bitmap, cnt, SKIP_ZERO);
+    uint32_t base_page = p->base / PG_SIZE;
+    uint32_t start = 0;
+    int idx;
+    for (;;) {
+        idx = bitmap_scan(&p->pool_bitmap, cnt, start);
+        if (idx == -1 || (base_page + idx) % align == 0) {
+            break;
+        }
+        // try again from the next aligned page
+        start = ((base_page + idx) / align + 1) * align - base_page;
+    }
     if (idx == -1) {
         lock_release(&p->lock);
         return 0;
@@ -181,7 +192,7 @@ void mem_stats(uint32_t* kernel_free, uint32_t* user_free) {
 // ------------------------------------------------------------ frames --
 
 paddr_t alloc_frame(enum pool_flags pf) {
-    paddr_t pa = pool_alloc(pf == PF_KERNEL ? &kernel_pool : &user_pool, 1);
+    paddr_t pa = pool_alloc(pf == PF_KERNEL ? &kernel_pool : &user_pool, 1, 1);
     if (pa != 0) {
         memset(phys_to_virt(pa), 0, PG_SIZE);
     }
@@ -193,8 +204,12 @@ void free_frame(paddr_t pa) {
 }
 
 void* get_kernel_pages(uint32_t pg_cnt) {
-    ASSERT(pg_cnt > 0);
-    paddr_t pa = pool_alloc(&kernel_pool, pg_cnt);
+    return get_kernel_pages_aligned(pg_cnt, 1);
+}
+
+void* get_kernel_pages_aligned(uint32_t pg_cnt, uint32_t align) {
+    ASSERT(pg_cnt > 0 && align > 0 && (align & (align - 1)) == 0);
+    paddr_t pa = pool_alloc(&kernel_pool, pg_cnt, align);
     if (pa == 0) {
         return NULL;
     }
@@ -339,25 +354,25 @@ bool user_page_present(struct task_struct* t, uintptr_t va) {
     return t->pgdir != NULL && arch_user_page(t->pgdir, va) != 0;
 }
 
-struct release_args {
-    pgd_t* pgd;
-    uintptr_t keep_va;
-};
+static bool release_page(uintptr_t va, paddr_t pa UNUSED, void* pgd) {
+    free_frame(arch_unmap_user_page(pgd, va));
+    return true;
+}
 
-static bool release_page(uintptr_t va, paddr_t pa UNUSED, void* arg) {
-    struct release_args* args = arg;
-    if (va != args->keep_va) {
-        free_frame(arch_unmap_user_page(args->pgd, va));
+static bool release_page_but_stack(uintptr_t va, paddr_t pa, void* pgd) {
+    if (va < USER_STACK_BOTTOM || va >= USER_STACK_TOP) {
+        release_page(va, pa, pgd);
     }
     return true;
 }
 
-/* exec keeps the stack page; exit keeps nothing and frees the page tables
- * too (the top-level one goes when the task is reaped). */
-void user_pages_release(struct task_struct* t, uintptr_t keep_va) {
-    struct release_args args = {t->pgdir, keep_va};
-    arch_walk_user_pages(t->pgdir, release_page, &args);
-    if (keep_va == 0) {
+/* exec keeps the stack; exit keeps nothing and frees the page tables too
+ * (the top-level one goes when the task is reaped). */
+void user_pages_release(struct task_struct* t, bool keep_stack) {
+    if (keep_stack) {
+        arch_walk_user_pages(t->pgdir, release_page_but_stack, t->pgdir);
+    } else {
+        arch_walk_user_pages(t->pgdir, release_page, t->pgdir);
         arch_pgd_free_user(t->pgdir);
     }
 }
@@ -368,6 +383,7 @@ static bool copy_page(uintptr_t va, paddr_t pa, void* to_pgd) {
         return false;
     }
     memcpy(phys_to_virt(copy), phys_to_virt(pa), PG_SIZE);
+    arch_sync_icache(phys_to_virt(copy), PG_SIZE);     // it may hold code
     if (!arch_map_user_page(to_pgd, va, copy)) {
         free_frame(copy);
         return false;

@@ -1,0 +1,93 @@
+/* aarch64 synchronous exceptions (entry.S saves the frame): syscalls and
+ * faults from user programs, and kernel faults. */
+#include <system.h>
+#include <lib/printk.h>
+#include <arch/cpu.h>
+#include <arch/regs.h>
+#include <kernel/exit.h>
+#include <kernel/thread.h>
+#include <kernel/syscall.h>
+#include <kernel/interrupt.h>
+
+// ESR_EL1.EC: the exception class
+#define EC_UNKNOWN      0x00
+#define EC_FP           0x07    // FP/SIMD use: CPACR_EL1 traps it
+#define EC_SVC64        0x15
+#define EC_IABT_LOW     0x20
+#define EC_IABT_CUR     0x21
+#define EC_PC_ALIGN     0x22
+#define EC_DABT_LOW     0x24
+#define EC_DABT_CUR     0x25
+#define EC_SP_ALIGN     0x26
+#define EC_BRK          0x3c
+
+static const char* ec_name(uint32_t ec) {
+    switch (ec) {
+    case EC_UNKNOWN:  return "Undefined Instruction";
+    case EC_FP:       return "FP/SIMD Instruction";
+    case EC_IABT_LOW:
+    case EC_IABT_CUR: return "Instruction Abort";
+    case EC_PC_ALIGN: return "PC Alignment Fault";
+    case EC_DABT_LOW:
+    case EC_DABT_CUR: return "Data Abort";
+    case EC_SP_ALIGN: return "SP Alignment Fault";
+    case EC_BRK:      return "Breakpoint";
+    default:          return "Exception";
+    }
+}
+
+/* From a user program: a syscall (svc #0: number in x8, arguments in
+ * x0-x2, result in x0), or a fault that kills it, like a crashing program
+ * on any other OS. */
+void el0_sync_handler(struct regs* r) {
+    uint64_t esr = read_sysreg(esr_el1);
+    uint32_t ec = esr >> 26;
+    if (ec == EC_SVC64) {
+        arch_intr_enable();
+        r->x[0] = syscall_dispatch(r->x[8], r->x[0], r->x[1], r->x[2]);
+        arch_intr_disable();    // exception_return must not be interrupted
+        return;
+    }
+
+    struct task_struct* cur = running_thread();
+    printk("\n[kernel] %s (pid %d) killed: %s at pc=%p, esr=0x%x, far=%p\n",
+           cur->name, cur->pid, ec_name(ec), (void*)r->elr, (uint32_t)esr,
+           (void*)read_sysreg(far_el1));
+    arch_intr_enable();     // sys_exit runs in process context, like a syscall
+    sys_exit(-1);
+}
+
+static void dump(struct regs* r, const char* what) {
+    char buf[160];
+    struct task_struct* cur = running_thread();
+    sprintf(buf, "\n%s Exception. System Halted!\n", what);
+    puts(buf);
+    sprintf(buf, "  esr=0x%x elr=%p far=%p spsr=0x%x\n", (uint32_t)read_sysreg(esr_el1),
+            (void*)r->elr, (void*)read_sysreg(far_el1), (uint32_t)r->spsr);
+    puts(buf);
+    int i;
+    for (i = 0; i < 31; i += 2) {
+        if (i == 30) {
+            sprintf(buf, "  x30=%p sp_el0=%p\n", (void*)r->x[30], (void*)r->sp);
+        } else {
+            sprintf(buf, "  x%d=%p x%d=%p\n", i, (void*)r->x[i], i + 1, (void*)r->x[i + 1]);
+        }
+        puts(buf);
+    }
+    sprintf(buf, "  task=%s pid=%d\n", cur->name, cur->pid);
+    puts(buf);
+}
+
+/* From the kernel itself: a bug. Don't take the console lock: its holder
+ * may be what broke. */
+void el1_sync_handler(struct regs* r) {
+    dump(r, ec_name(read_sysreg(esr_el1) >> 26));
+    arch_halt();
+}
+
+void bad_exception(struct regs* r, uint64_t vector) {
+    char what[40];
+    sprintf(what, "Unexpected (vector %d)", (int)vector);
+    dump(r, what);
+    arch_halt();
+}

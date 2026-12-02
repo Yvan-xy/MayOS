@@ -1,16 +1,21 @@
 # MayOS
 
-A toy kernel which comes with some user routines. (x86 based)
+A toy kernel which comes with some user routines. It runs on two machines:
+
+* `x86`: 32-bit i386 on a PC, booted by its own BIOS boot loader
+* `aarch64`: 64-bit ARM on QEMU's `virt` machine, booted by UEFI firmware and
+  [Limine](https://github.com/Limine-Bootloader/Limine)
 
 ![mayos](https://github.com/Explainaur/MayOS/blob/master/Mayos.png?raw=true)
 
 ### Build requirements
 
-Only Docker is needed. The toolchain (gcc, binutils, nasm, QEMU, Python) lives in
-the image described by `Dockerfile`, built for `linux/amd64` so it also works on
-Apple Silicon. `scripts/dev.sh` builds the image on first use and runs commands in
-one long-lived container per checkout (`docker exec`), with the repository mounted at
-`/mayos`. The container is recreated automatically when the `Dockerfile` changes;
+Only Docker is needed. The toolchains (gcc for i386 and aarch64, nasm, QEMU, the
+edk2 UEFI firmware, Limine, mtools, Python) live in the image described by
+`Dockerfile`, built for `linux/amd64` so it also works on Apple Silicon.
+`scripts/dev.sh` builds the image on first use and runs commands in one long-lived
+container per checkout (`docker exec`), with the repository mounted at `/mayos`.
+The container is recreated automatically when the `Dockerfile` changes;
 `scripts/dev.sh --stop` removes it.
 
 ### How to build and run
@@ -18,70 +23,98 @@ one long-lived container per checkout (`docker exec`), with the repository mount
 ```shell
 git clone https://github.com/Explainaur/MayOS.git
 cd MayOS
-scripts/dev.sh make          # build everything into build/
-scripts/dev.sh make run      # boot in QEMU, the VGA console is drawn in the terminal
-scripts/dev.sh make test     # boot headlessly and run a few shell commands
+scripts/dev.sh make                   # build for x86 into build/x86/
+scripts/dev.sh make run               # boot in QEMU, the VGA console drawn in the terminal
+scripts/dev.sh make test              # boot headlessly, run shell commands and /bin/systest
+scripts/dev.sh make ARCH=aarch64 run  # the same for aarch64, in build/aarch64/
+scripts/dev.sh make test-all          # test every architecture
 ```
 
-In `make run`, quit QEMU with `Esc` then `2` (QEMU monitor) and type `quit`.
-Console output is also mirrored to COM1 and saved in `build/serial.log`.
+`ARCH` picks the machine (`x86` by default) for every target. To quit QEMU:
+
+* x86 (`-display curses`): `Esc` then `2` (QEMU monitor), then type `quit`.
+  Console output is also mirrored to COM1 and saved in `build/x86/serial.log`.
+* aarch64 (`-nographic`, the console is the serial port): `Ctrl-A` then `X`.
 
 Other targets:
 
-* `make debug`: like `run`, but QEMU waits for gdb on port 1234 (`build/kernel.elf` has symbols)
+* `make debug`: like `run`, but QEMU waits for gdb on port 1234
+  (`build/<arch>/kernel.elf` has symbols)
 * `make test-dirfill`: slow test that fills a directory past its direct blocks
 * `make reset-fs`: throw away changes made to the filesystem disk
-* `make clean`: remove `build/`
+* `make clean`: remove `build/<arch>/`
 
-`make test` boots a newly made filesystem disk, runs a few shell commands and
-`/bin/systest` (`src/user/systest`, which exercises the syscalls), then checks the disk
-with `tools/mayfs.py check`.
+`make test` boots a newly made filesystem disk, types a few shell commands and runs
+`/bin/systest` (`src/user/systest`, which exercises the syscalls), then checks the
+disk with `tools/mayfs.py check`.
 
-Both disks are built from source:
+The disks are built from source, per architecture:
 
-* `build/boot.img` (sda, 1 MB): MBR at sector 0, loader at sector 2, kernel at sector 9.
-* `build/fs.img` (sdb, 16 MB): one partition, `sdb1`, mounted as `/`. It is created on the
-  first build (`tools/mayfs.py mkfs`) and kept between runs, so files made in the OS
-  survive. Every build copies in `rootfs/` and the user programs (stripped, to `/bin`).
-  `make reset-fs` starts over with a new disk.
+* The boot disk. x86: `build/x86/boot.img` (sda, 1 MB) with the MBR at sector 0, the
+  loader at sector 2 and the kernel at sector 9. aarch64: `build/aarch64/esp.img`, an
+  EFI system partition (FAT) with Limine's `BOOTAA64.EFI` and `limine.conf` in
+  `/EFI/BOOT` and the kernel ELF in `/boot`, on virtio-blk-pci.
+* The filesystem disk, `build/<arch>/fs.img` (16 MB): one partition, mounted as `/`
+  (`sdb1` on x86's IDE, `vda1` on aarch64's virtio-mmio). It is created on the first
+  build (`tools/mayfs.py mkfs`) and kept between runs, so files made in the OS
+  survive. Every build copies in `rootfs/` and the user programs (stripped, to
+  `/bin`). `make reset-fs` starts over with a new disk.
 
 `tools/mayfs.py` reads and writes the filesystem from the host (`mkfs`, `ls`, `get`, `put`,
-`install`, `mkdir`, `rm`, `check`), e.g. `python3 tools/mayfs.py build/fs.img ls /bin`.
+`install`, `mkdir`, `rm`, `check`), e.g. `python3 tools/mayfs.py build/x86/fs.img ls /bin`.
 Don't use it on an image that QEMU has open.
 
-`tools/qemu_shell.py` drives the shell through the QEMU monitor and checks the output;
-run it with `-h` to write your own scenarios.
+`tools/qemu_shell.py` boots QEMU, types into the shell (through the PS/2 keyboard on
+x86, the serial port on aarch64) and checks the output; run it with `-h` to write
+your own scenarios.
 
 ### Source layout
 
-* `boot/`: BIOS boot: MBR and loader (real mode → protected mode, paging, loads the kernel,
-  passes a `struct boot_info`).
-* `src/arch/x86/`: everything specific to the i386 CPU: entry and interrupt stubs
-  (`start.s`), GDT/TSS, IDT and exceptions, paging (`paging.c`), thread stacks and trap frames
-  (`context.c`), the memory map (`include/arch/layout.h`), the linker script.
-* `src/kernel/`: threads and scheduling, processes, fork/exec/exit, memory pools and
-  `kmalloc`, the syscall boundary (`syscall.c`).
-* `src/fs/`, `src/device/`, `src/lib/`: filesystem, drivers (IDE, keyboard, timer, serial),
-  kernel support code.
+* `src/kernel/`: threads and scheduling, processes, fork/exec/exit, physical memory
+  and `kmalloc`, the timer tick, the syscall boundary (`syscall.c`).
+  `src/include/kernel/arch.h`, `mmu.h` and `context.h` list what an architecture
+  must provide.
+* `src/arch/<arch>/`: everything specific to a CPU and its board: entry, traps and
+  interrupt controller, page tables (`paging.c` / `mmu.c`), thread stacks and trap
+  frames (`context.c`), the memory map (`include/arch/layout.h`), the linker script,
+  and `arch.mk`, the build settings (toolchain, drivers, boot image, QEMU command).
+  * `x86/`: i386, with the BIOS boot loader in `x86/boot/` (real mode to protected
+    mode, paging, loads the kernel), GDT/TSS/IDT, the 8259 PIC.
+  * `aarch64/`: AArch64 at EL1 with 4 KB pages and 48-bit addresses, entered from
+    Limine (`limine.h` is the protocol's header), GICv2, the generic timer.
+* `src/device/`: drivers. Generic: the console (`console.c`, a byte stream with ANSI
+  escapes written to every output), console input (`tty.c`), disks and MBR
+  partitions (`block.c`). PC: VGA text, 8250 UART, PS/2 keyboard, 8253 timer, IDE.
+  QEMU virt: PL011 UART, virtio-blk over virtio-mmio.
+* `src/fs/`, `src/lib/`: the filesystem, kernel support code (exec, printk, locks).
 * `src/common/`, `src/include/common/`: code and headers shared by the kernel and user
   programs, including the syscall ABI (`<mayos/*.h>`).
-* `src/user/`: the user library (`lib/`, `include/`) and one directory per program.
+* `src/user/`: the user library (`lib/`, `include/`), one directory per program, and
+  `arch/<arch>/` for what differs: `crt0`, the syscall instruction
+  (`syscall_arch.h`), and the addresses systest probes.
+
+To add an architecture, add `src/arch/<arch>/` (with its `arch.mk`) and
+`src/user/arch/<arch>/`, implementing the interfaces in `src/include/kernel/arch.h`.
 
 ### Syscalls
 
 The numbers are in `src/include/common/mayos/syscall.h` and the user-side wrappers in
 `src/user/include/unistd.h` and `dirent.h`: getpid, fork, wait, execv, exit, ps, brk/sbrk,
 open, close, read, write, lseek, unlink, stat, mkdir, rmdir, chdir, getcwd, opendir,
-readdir, rewinddir, closedir, putchar, clear. `malloc`/`free` are in the user library, on
-top of `sbrk`. `read` returns 0 at the end of a file; `readdir` copies the entry into the
-caller's memory.
+readdir, rewinddir, closedir, putchar, clear. Every syscall takes up to three
+register-sized arguments: on x86 the number goes in `eax` and the arguments in `ebx`,
+`ecx`, `edx` (`int $0x80`); on aarch64 the number in `x8` and the arguments in
+`x0`-`x2` (`svc #0`). `malloc`/`free` are in the user library, on top of `sbrk`.
+`read` returns 0 at the end of a file; `readdir` copies the entry into the caller's
+memory.
 
 ### How to write user program for MayOS
 
 Each directory `src/user/<name>/` is a program: `make user` compiles its `.c` files, links
-them with the user library `build/libMay.a` and writes the ELF file to `build/user/<name>`,
-which every build installs as `/bin/<name>`. For example, `src/user/cat/` becomes `/bin/cat`.
-The shell has no `PATH` lookup, so run it as `/bin/cat`.
+them with the user library `build/<arch>/libMay.a` and writes the ELF file to
+`build/<arch>/user/<name>`, which every build installs as `/bin/<name>`. For example,
+`src/user/cat/` becomes `/bin/cat`. The shell has no `PATH` lookup, so run it as
+`/bin/cat`.
 
 The first process is `/bin/init` (`src/user/init`), which runs the shell `/bin/sh`
 (`src/user/sh`) and restarts it if it exits.
@@ -90,7 +123,8 @@ Programs see the headers in `src/user/include` (`stdio.h`, `stdlib.h`, `string.h
 `unistd.h`, `dirent.h`, `assert.h`) and `src/include/common`, which the kernel shares:
 freestanding C headers and the syscall ABI (`<mayos/syscall.h>`, `<mayos/fs.h>`). They
 never include kernel headers. The console understands ANSI colour codes
-(`printf("\033[32mgreen\033[0m")`).
+(`printf("\033[32mgreen\033[0m")`). On aarch64, programs are built without FP/SIMD
+registers (`-mgeneral-regs-only`): the kernel doesn't save them.
 
 
 ### License

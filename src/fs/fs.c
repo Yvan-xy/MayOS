@@ -104,11 +104,11 @@ static void partition_format( PPARTITION part ) {
     sb.dir_entry_size = sizeof( DIR_ENTRY );
 
     printk( "%s info:\n", part->name );
-    printk( "   magic:%p\n   part_lba_base:%p\n   all_sectors:%p\n   "
-            "inode_cnt:%p\n   block_bitmap_lba:%p\n   "
-            "block_bitmap_sectors:%p\n   inode_bitmap_lba:%p\n   "
-            "inode_bitmap_sectors:%p\n   inode_table_lba:%p\n   "
-            "inode_table_sectors:%p\n   data_start_lba:%p\n",
+    printk( "   magic:0x%x\n   part_lba_base:0x%x\n   all_sectors:0x%x\n   "
+            "inode_cnt:0x%x\n   block_bitmap_lba:0x%x\n   "
+            "block_bitmap_sectors:0x%x\n   inode_bitmap_lba:0x%x\n   "
+            "inode_bitmap_sectors:0x%x\n   inode_table_lba:0x%x\n   "
+            "inode_table_sectors:0x%x\n   data_start_lba:0x%x\n",
             sb.magic, sb.part_lba_base, sb.sec_cnt, sb.inode_cnt, sb.block_bitmap_lba, sb.block_bitmap_sectors, sb.inode_bitmap_lba, sb.inode_bitmap_sectors, sb.inode_table_lba,
             sb.inode_table_sectors, sb.data_start_lba );
 
@@ -117,7 +117,7 @@ static void partition_format( PPARTITION part ) {
      * 1 write super block to 1th sectors *
      ******************************/
     block_write( hd, part->start_lba + 1, &sb, 1 );
-    printk( "   super_block_lba:%p\n", part->start_lba + 1 );
+    printk( "   super_block_lba:0x%x\n", part->start_lba + 1 );
 
     // get buf size
     uint32_t buf_size = ( sb.block_bitmap_sectors >= sb.inode_bitmap_sectors ? sb.block_bitmap_sectors : sb.inode_bitmap_sectors );
@@ -189,7 +189,7 @@ static void partition_format( PPARTITION part ) {
     // sb.data_start_lba contains root dir tables
     block_write( hd, sb.data_start_lba, buf, 1 );
 
-    printk( "   root_dir_lba:%p\n", sb.data_start_lba );
+    printk( "   root_dir_lba:0x%x\n", sb.data_start_lba );
     printk( "%s format done\n", part->name );
     kfree( buf );
 }

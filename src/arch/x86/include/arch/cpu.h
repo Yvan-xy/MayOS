@@ -40,4 +40,10 @@ static inline __attribute__((noreturn)) void arch_halt(void) {
  * x86 keeps stores in order, so the compiler is all there is to stop. */
 #define arch_dma_barrier() __asm__ __volatile__ ("" : : : "memory")
 
+/* Code was just written to memory: x86 keeps its caches coherent. */
+static inline void arch_sync_icache(const void* va, uintptr_t len) {
+    (void)va;
+    (void)len;
+}
+
 #endif

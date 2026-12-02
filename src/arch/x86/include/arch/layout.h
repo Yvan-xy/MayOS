@@ -17,6 +17,7 @@
  */
 
 #define PG_SIZE             4096
+#define KSTACK_SIZE         PG_SIZE         // PCB at the bottom, stack above
 
 #define KERNEL_VIRT_BASE    0xc0000000
 #define PHYS_MAP_BASE       KERNEL_VIRT_BASE
@@ -26,9 +27,9 @@
 #define USER_SPACE_END      KERNEL_VIRT_BASE
 #define USER_VADDR_START    0x08048000
 #define USER_STACK_TOP      USER_SPACE_END
-#define USER_STACK_PAGE     (USER_STACK_TOP - PG_SIZE)     // the one stack page
+#define USER_STACK_BOTTOM   (USER_STACK_TOP - PG_SIZE)     // one page
 /* The heap may grow up to here, leaving an unmapped guard page below the stack. */
-#define USER_HEAP_LIMIT     (USER_STACK_PAGE - PG_SIZE)
+#define USER_HEAP_LIMIT     (USER_STACK_BOTTOM - PG_SIZE)
 
 #define KERNEL_PGDIR_PHYS   0x100000        // the kernel's page directory
 #define KERNEL_PT_PHYS      0x101000        // page tables for PDEs 768..1022

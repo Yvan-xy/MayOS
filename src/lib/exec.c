@@ -6,6 +6,7 @@
 #include <kernel/exit.h>
 #include <kernel/memory.h>
 #include <kernel/process.h>
+#include <kernel/interrupt.h>
 
 #define MAX_PHNUM       64          // program headers we accept
 
@@ -32,7 +33,7 @@ static bool segment_ok(const Elf_Phdr* ph) {
     return ph->p_filesz <= ph->p_memsz
            && ph->p_vaddr >= USER_VADDR_START
            && end >= ph->p_vaddr                    // no overflow
-           && end <= USER_STACK_PAGE;
+           && end <= USER_STACK_BOTTOM;
 }
 
 /* Map [p_vaddr, p_vaddr + p_memsz) and fill it: p_filesz bytes from the
@@ -56,7 +57,11 @@ static bool segment_load(int32_t fd, const Elf_Phdr* ph) {
             || sys_lseek(fd, ph->p_offset, SEEK_SET) != (int32_t)ph->p_offset) {
         return false;
     }
-    return sys_read(fd, (void*)(uintptr_t)ph->p_vaddr, ph->p_filesz) == (int32_t)ph->p_filesz;
+    if (sys_read(fd, (void*)(uintptr_t)ph->p_vaddr, ph->p_filesz) != (int32_t)ph->p_filesz) {
+        return false;
+    }
+    arch_sync_icache((void*)(uintptr_t)ph->p_vaddr, ph->p_filesz);
+    return true;
 }
 
 #define LOAD_REJECTED   -1      // nothing changed, the caller can carry on
@@ -113,7 +118,7 @@ static intptr_t load(const char* pathname) {
     /* Point of no return: replace the image. */
     struct task_struct* cur = running_thread();
     ret = LOAD_BROKEN;
-    user_pages_release(cur, USER_STACK_PAGE);
+    user_pages_release(cur, true);
 
     /* The old heap went with the old image. The new one starts, empty, on
      * the first page after the last segment (see sys_brk). */
@@ -210,12 +215,15 @@ int32_t sys_execv(const char* path, const char* argv[]) {
     struct task_struct* cur = running_thread();
     strcpy(cur->name, name);
 
-    /* Fresh stack: zero the stack page and put argv at its top. */
-    if (!user_page_present(cur, USER_STACK_PAGE) && !user_page_add(cur, USER_STACK_PAGE)) {
-        kfree(kbuf);
-        sys_exit(-1);
+    /* Fresh stack: map and zero it, and put argv at its top. */
+    uintptr_t page;
+    for (page = USER_STACK_BOTTOM; page < USER_STACK_TOP; page += PG_SIZE) {
+        if (!user_page_present(cur, page) && !user_page_add(cur, page)) {
+            kfree(kbuf);
+            sys_exit(-1);
+        }
     }
-    memset((void*)USER_STACK_PAGE, 0, PG_SIZE);
+    memset((void*)USER_STACK_BOTTOM, 0, USER_STACK_TOP - USER_STACK_BOTTOM);
     uintptr_t user_argv = USER_STACK_TOP - args_size;
     memcpy((void*)user_argv, kbuf, args_size);
     kfree(kbuf);

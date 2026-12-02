@@ -48,13 +48,13 @@ static char* uitoa(uint32_t value, char *str, int radix) {
     return str;
 }
 
-/* "0x" followed by 8 hex digits */
-static char* uitoa_p(uint32_t num, char *str) {
-    int i;
+/* "0x" followed by all the hex digits of a pointer (8 or 16) */
+static char* uitoa_p(uintptr_t num, char *str) {
+    int i, digits = sizeof(uintptr_t) * 2;
     *str++ = '0';
     *str++ = 'x';
-    for (i = 0; i < 8; i++) {
-        *str++ = "0123456789ABCDEF"[(num >> (28 - 4 * i)) & 0xf];
+    for (i = 0; i < digits; i++) {
+        *str++ = "0123456789ABCDEF"[(num >> (4 * (digits - 1 - i))) & 0xf];
     }
     *str = '\0';
     return str;
@@ -87,7 +87,7 @@ void vsprintf(char *buf, const char *fmt, va_list args) {
             p += strlen(p);
             break;
         case 'p':
-            uitoa_p(va_arg(args, unsigned int), p);
+            uitoa_p((uintptr_t)va_arg(args, void*), p);
             p += strlen(p);
             break;
         default:

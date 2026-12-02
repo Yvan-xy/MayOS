@@ -1,6 +1,6 @@
 /* i386 thread and trap-frame setup; see arch/context.h. */
 #include <system.h>
-#include <arch/context.h>
+#include <kernel/context.h>
 #include <arch/regs.h>
 #include <arch/segment.h>
 #include <kernel/thread.h>
@@ -26,13 +26,13 @@ struct thread_stack {
 
 // t's trap frame, at the top of its PCB page
 static struct regs* trap_frame(struct task_struct* t) {
-    return (struct regs*)((uintptr_t)t + PG_SIZE - sizeof(struct regs));
+    return (struct regs*)((uintptr_t)t + KSTACK_SIZE - sizeof(struct regs));
 }
 
 struct task_struct* running_thread(void) {
     uint32_t esp;
     __asm__ ("mov %%esp, %0" : "=g" (esp));
-    return (struct task_struct*)(esp & 0xfffff000);
+    return (struct task_struct*)(esp & ~(KSTACK_SIZE - 1));
 }
 
 void arch_init_thread_stack(struct task_struct* t, thread_entry* entry,

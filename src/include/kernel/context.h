@@ -1,12 +1,14 @@
-#ifndef MAY_ARCH_CONTEXT_H
-#define MAY_ARCH_CONTEXT_H
+#ifndef MAY_KERNEL_CONTEXT_H
+#define MAY_KERNEL_CONTEXT_H
 
-/* Thread and trap-frame setup (arch/x86/context.c, switch_to in start.s).
+/* Threads and trap frames: implemented by each arch
+ * (src/arch/<arch>/context.c, and switch_to in its assembly).
  *
- * A thread's PCB is one page; its kernel stack grows down from the top of
- * that page. A process's trap frame (struct regs) sits at the very top:
- * the CPU and start.s build it on every trap from user mode, and the thread
- * returns to user mode through it (intr_exit).
+ * A thread's PCB and kernel stack share KSTACK_SIZE bytes: the PCB at the
+ * bottom, the stack growing down from the top. A process's trap frame (the
+ * arch's struct regs) sits at the very top: every trap from user mode saves
+ * the user registers there, and the thread returns to user mode through
+ * it.
  */
 
 #include <stdint.h>
@@ -20,7 +22,8 @@ typedef void thread_entry(thread_func* function, void* arg);
 /* The PCB of the thread running this code. */
 struct task_struct* running_thread(void);
 
-/* Switch kernel stacks from cur to next (start.s). */
+/* Switch kernel stacks from cur to next, saving and restoring the
+ * registers a C function must preserve. Interrupts are off. */
 void switch_to(struct task_struct* cur, struct task_struct* next);
 
 /* Prepare a new thread's stack so that switch_to starts it in
@@ -28,18 +31,19 @@ void switch_to(struct task_struct* cur, struct task_struct* next);
 void arch_init_thread_stack(struct task_struct* t, thread_entry* entry,
                             thread_func* function, void* arg);
 
-/* Set up t's trap frame for its first entry into user mode (user segments,
+/* Set up t's trap frame for its first entry into user mode (user mode,
  * interrupts on); arch_return_to_user fills in where to go. */
 void arch_init_user_frame(struct task_struct* t);
 
 /* Leave the kernel for user mode at entry with the stack at user_sp; the
- * program finds argc and argv where crt0 (src/user/arch/x86/crt0.s) expects them.
- * Used by execv, on the current thread. */
+ * program finds argc and argv where the arch's crt0
+ * (src/user/arch/<arch>/) expects them. Used by execv, on the current
+ * thread. */
 void arch_return_to_user(struct task_struct* t, uintptr_t entry, uintptr_t user_sp,
                          uintptr_t argc, uintptr_t argv) __attribute__((noreturn));
 
-/* A forked child (whose PCB page, with the parent's trap frame, was just
- * copied) returns from fork() with 0 when it first runs. */
+/* A forked child (whose PCB and kernel stack, with the parent's trap frame,
+ * were just copied) returns from fork() with 0 when it first runs. */
 void arch_init_fork_child(struct task_struct* child);
 
 #endif

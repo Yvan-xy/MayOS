@@ -37,7 +37,7 @@ static TSS tss;
 
 /* Update tss as thread's r0 esp */
 void update_tss_esp(struct task_struct* pthread) {
-    tss.esp0 = (uint32_t*)((uint32_t)pthread + PG_SIZE);
+    tss.esp0 = (uint32_t*)((uintptr_t)pthread + KSTACK_SIZE);
 }
 
 // create GDT
