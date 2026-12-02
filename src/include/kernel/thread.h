@@ -28,7 +28,7 @@ enum task_status {
 
 /* PCB(Process Control Block) of process or thread. */
 struct task_struct {
-    uint32_t* self_kstack;
+    void* self_kstack;        // saved kernel stack pointer, see switch_to
     uint16_t pid;
     enum task_status status;
     char name[TASK_NAME_LEN];
@@ -42,11 +42,10 @@ struct task_struct {
     list_elem general_tag;    // The node of general list
     list_elem all_list_tag;   // The node of thread_all_list
 
-    uint32_t* pgdir;          // The virtual address of the page of the task it self
+    pgd_t* pgdir;             // the address space of a process, NULL for a kernel thread
 
-    struct virtual_addr userprog_vaddr;     // User process virtual address
-    uint32_t heap_start;                    // user heap: [heap_start, brk), see sys_brk
-    uint32_t brk;
+    uintptr_t heap_start;     // user heap: [heap_start, brk), see sys_brk
+    uintptr_t brk;
 
     uint32_t cwd_inode_number;
     int16_t parent_pid;       // parent process pid

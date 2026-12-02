@@ -16,16 +16,15 @@
 
 
 void init_all() {
-    serial_init();
-    init_video();
-    if (boot_info.magic != BOOT_INFO_MAGIC) {
-        PANIC("init_all: the boot loader passed no boot_info");
-    }
     gdt_init();
     idt_install();
-    mem_init(boot_info.mem_bytes);
+    mem_init();
     console_init();     // printk needs the console lock from here on
-    printk("memory: %d MB, disks: %d\n", boot_info.mem_bytes >> 20, boot_info.disk_count);
+    uint32_t kernel_free, user_free;
+    mem_stats(&kernel_free, &user_free);
+    printk("memory: %d MB free (kernel %d KB, user %d KB), disks: %d\n",
+           (kernel_free + user_free) / (1024 * 1024 / PG_SIZE),
+           kernel_free * (PG_SIZE / 1024), user_free * (PG_SIZE / 1024), boot_info.disk_count);
     thread_init();
     open_intr();
     ide_init(boot_info.disk_count);

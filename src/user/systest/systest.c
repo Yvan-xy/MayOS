@@ -242,7 +242,7 @@ static void test_null_segment_syscall(void) {
 static void test_bad_pointers(void) {
     char* kernel = (char*)0xc0001500;       // kernel code
     char* unmapped = (char*)0x30000000;     // nothing there
-    char* page_tables = (char*)0xfffff000;  // the page directory, via the recursive mapping
+    char* page_tables = (char*)0xc0101000;  // the direct map's page tables
     char buf[16];
 
     CHECK("unknown syscall numbers fail", raw_syscall(1000) == -1 && raw_syscall(-1) == -1);
@@ -365,10 +365,10 @@ static void test_malloc_stress(void) {
         memset(big, 1, 60000);
         free(big);
     }
-    // more than the machine has: brk maps pages until memory runs out, then
-    // must give them all back
+    // more memory than the test machines have (but less than malloc's own
+    // limit): brk maps pages until memory runs out, then must give them all back
     char* before = sbrk(0);
-    CHECK("huge malloc fails cleanly", malloc(64 * 1024 * 1024) == NULL && sbrk(0) == before);
+    CHECK("huge malloc fails cleanly", malloc(0x30000000) == NULL && sbrk(0) == before);
     // sizes whose unit count or sbrk argument would overflow
     CHECK("malloc(0xffffffff) fails", malloc(0xffffffffu) == NULL);
     CHECK("malloc(0xfffffff0) fails", malloc(0xfffffff0u) == NULL && sbrk(0) == before);

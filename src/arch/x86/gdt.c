@@ -1,6 +1,5 @@
 #include <arch/gdt.h>
 
-#define PG_SIZE 4096
 
 // TSS Struct
 typedef struct _TSS {

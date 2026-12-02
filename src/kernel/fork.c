@@ -8,25 +8,13 @@
 #include <kernel/process.h>
 #include <kernel/interrupt.h>
 
-#define PG_SIZE 4096
-
-
-/* Copy the parent's PCB and kernel stack, and give the child its own pid and
- * its own copy of the user vaddr bitmap. */
-static int32_t copy_pcb_vaddrbitmap_stack0(struct task_struct* child_thread,
-                                           struct task_struct* parent_thread) {
-    uint32_t bitmap_pg_cnt = DIV_ROUND_UP(
-        parent_thread->userprog_vaddr.vaddr_bitmap.bitmap_bytes_len, PG_SIZE);
-    void* vaddr_btmp = get_kernel_pages(bitmap_pg_cnt);
-    if (vaddr_btmp == NULL) {
-        return -1;
-    }
-
+/* Copy the parent's PCB and kernel stack, and give the child its own pid. */
+static void copy_pcb_stack0(struct task_struct* child_thread,
+                            struct task_struct* parent_thread) {
     /* Copy the whole page: the child starts with the parent's fields,
-     * including its heap bounds (the heap pages are copied below). */
+     * including its heap bounds (the heap pages are copied too). */
     memcpy(child_thread, parent_thread, PG_SIZE);
 
-    /* Init the data */
     child_thread->pid = fork_pid();
     child_thread->elapsed_ticks = 0;
     child_thread->status = TASK_READY;
@@ -38,70 +26,9 @@ static int32_t copy_pcb_vaddrbitmap_stack0(struct task_struct* child_thread,
     child_thread->all_list_tag.next = NULL;
     child_thread->pgdir = NULL;
 
-    /* Copy the bitmap of the virtual memory. */
-    memcpy(vaddr_btmp, parent_thread->userprog_vaddr.vaddr_bitmap.bits,
-           bitmap_pg_cnt * PG_SIZE);
-    child_thread->userprog_vaddr.vaddr_bitmap.bits = vaddr_btmp;
-
     /* The child keeps the parent's name (memcpy above) until it calls execv. */
     ASSERT(strlen(child_thread->name) < 16);
-
-    return 0;
 }
-
-/* Copy every user page of the parent into a new page of the child.
- * Returns -1 if memory runs out; whatever was mapped
- * in the child is left for the caller to release.
- *
- * Switches page directories, so the caller must keep interrupts off and hold
- * the pool locks: if this thread blocked, the scheduler would switch back to
- * the parent's page directory behind our back.
- */
-static int32_t copy_body_stack3(struct task_struct* child_thread,
-                                struct task_struct* parent_thread, void* buf_page) {
-    uint8_t* vaddr_btmp = parent_thread->userprog_vaddr.vaddr_bitmap.bits;
-    uint32_t btmp_bytes_len = parent_thread->userprog_vaddr.vaddr_bitmap.bitmap_bytes_len;
-    uint32_t vaddr_start = parent_thread->userprog_vaddr.vaddr_start;
-    uint32_t idx_byte = 0;
-    uint32_t idx_bit = 0;
-    uint32_t prog_vaddr = 0;
-
-    // find pages in parent process memory
-    while ( idx_byte < btmp_bytes_len ) {
-        if ( vaddr_btmp[ idx_byte ] ) {
-            idx_bit = 0;
-            while ( idx_bit < 8 ) {
-                if ( ( BITMAP_MASK << idx_bit ) & vaddr_btmp[ idx_byte ] ) {
-                    prog_vaddr = ( idx_byte * 8 + idx_bit ) * PG_SIZE + vaddr_start;
-                    /* copy parent process user data to child process  */
-
-                    /* 1. copy parent process user data to buf_page,
-                    ensure access to parent process data then switch to child process page dir*/
-                    memcpy(buf_page, ( void* )prog_vaddr, PG_SIZE);
-
-                    /* 2. switch page dir table to child process */
-                    page_dir_activate( child_thread );
-                    /* 3. get prog_vaddr */
-                    if ( get_a_page_without_opvaddrbitmap( PF_USER, prog_vaddr ) == NULL ) {
-                        page_dir_activate( parent_thread );
-                        return -1;
-                    }
-
-                    /* 4. copy from buf_page to child process memory */
-                    memcpy( ( void* )prog_vaddr, buf_page, PG_SIZE );
-
-                    /* 5. recover parent process page dir */
-                    page_dir_activate( parent_thread );
-                }
-                idx_bit++;
-            }
-        }
-        idx_byte++;
-    }
-
-    return 0;
-}
-
 
 // the child's fds point at the same open files (and offsets) as the parent's
 static void share_open_files(struct task_struct* thread) {
@@ -119,33 +46,22 @@ static void share_open_files(struct task_struct* thread) {
 /* Make child_thread a copy of parent_thread. On failure everything allocated
  * for the child is freed again, except the PCB page itself. */
 static int32_t copy_process(struct task_struct* child_thread,
-                            struct task_struct* parent_thread, void* buf_page) {
-    // 1. copy PCB, va bitmap, kernel stack
-    if ( copy_pcb_vaddrbitmap_stack0( child_thread, parent_thread ) == -1 ) {
-        return -1;
-    }
+                            struct task_struct* parent_thread) {
+    // 1. copy PCB, kernel stack
+    copy_pcb_stack0( child_thread, parent_thread );
 
     // 2. create page dir for child process
-    child_thread->pgdir = create_page_dir();
-    if ( child_thread->pgdir == NULL ) {
-        uint32_t bitmap_pg_cnt = DIV_ROUND_UP(
-            child_thread->userprog_vaddr.vaddr_bitmap.bitmap_bytes_len, PG_SIZE);
-        mfree_page( PF_KERNEL, child_thread->userprog_vaddr.vaddr_bitmap.bits, bitmap_pg_cnt );
+    pgd_t* pgdir = arch_pgd_create();
+    if ( pgdir == NULL ) {
         release_pid( child_thread->pid );
         return -1;
     }
+    child_thread->pgdir = pgdir;
 
     // 3. copy user memory
-    mem_pools_lock();
-    int32_t ret = copy_body_stack3( child_thread, parent_thread, buf_page );
-    if ( ret == -1 ) {
-        page_dir_activate( child_thread );
-        release_user_memory( child_thread );
-        page_dir_activate( parent_thread );
-    }
-    mem_pools_unlock();
-    if ( ret == -1 ) {
-        mfree_page( PF_KERNEL, child_thread->pgdir, 1 );
+    if ( !user_pages_copy( parent_thread, child_thread ) ) {
+        user_pages_release( child_thread, 0 );
+        arch_pgd_destroy( pgdir );
         release_pid( child_thread->pid );
         return -1;
     }
@@ -165,32 +81,22 @@ int32_t sys_fork( void ) {
     ASSERT( parent_thread->pgdir != NULL );
 
     struct task_struct* child_thread = get_kernel_pages(1);  // create PCB for child process
-    void* buf_page = get_kernel_pages(1);                     // kernel buffer for copying pages
-    if ( child_thread == NULL || buf_page == NULL ) {
-        if ( child_thread != NULL ) {
-            mfree_page( PF_KERNEL, child_thread, 1 );
-        }
+    if ( child_thread == NULL ) {
         return -1;
     }
 
-    /* Interrupts stay off while copying: copy_body_stack3 switches page
-     * directories, and a context switch would switch them back. */
-    INTR_STATUS old_status = close_intr();
-    int32_t ret = copy_process( child_thread, parent_thread, buf_page );
-    if ( ret == 0 ) {
-        // schedule child thread
-        ASSERT( !elem_find( &thread_ready_list, &child_thread->general_tag ) );
-        list_append( &thread_ready_list, &child_thread->general_tag );
-        ASSERT( !elem_find( &thread_all_list, &child_thread->all_list_tag ) );
-        list_append( &thread_all_list, &child_thread->all_list_tag );
-    }
-    set_intr_status( old_status );
-
-    mfree_page( PF_KERNEL, buf_page, 1 );
-    if ( ret == -1 ) {
-        mfree_page( PF_KERNEL, child_thread, 1 );
+    if ( copy_process( child_thread, parent_thread ) == -1 ) {
+        free_kernel_pages( child_thread, 1 );
         printk( "fork: out of memory\n" );
         return -1;
     }
+
+    // schedule child thread
+    INTR_STATUS old_status = close_intr();
+    ASSERT( !elem_find( &thread_ready_list, &child_thread->general_tag ) );
+    list_append( &thread_ready_list, &child_thread->general_tag );
+    ASSERT( !elem_find( &thread_all_list, &child_thread->all_list_tag ) );
+    list_append( &thread_all_list, &child_thread->all_list_tag );
+    set_intr_status( old_status );
     return child_thread->pid;  // return child pid
 }

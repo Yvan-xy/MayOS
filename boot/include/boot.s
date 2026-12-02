@@ -7,7 +7,7 @@ KERNEL_START_SECTOR  equ 9
 KERNEL_ENTRY         equ 0xc0001500
 KERNEL_SECTOR_NUMBER equ 200
 KERNEL_ENTRY_POINT   equ 0x00001500           ; kernel code entry point, use while ld
-BOOT_INFO_MAGIC      equ 0x544f4f42           ; "BOOT", see src/include/kernel/boot_info.h
+BOOT_INFO_MAGIC      equ 0x544f4f42           ; "BOOT", see src/arch/x86/setup.c
 
 
 

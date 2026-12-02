@@ -3,17 +3,30 @@
 
 #include <stdint.h>
 
-/* What the boot loader tells the kernel about the machine. boot/loader.s
- * fills it in and passes its physical address in ebx; a UEFI loader would
- * fill in the same structure. */
-#define BOOT_INFO_MAGIC 0x544f4f42      // "BOOT"
+/* What the architecture's boot code tells the generic kernel about the
+ * machine, filled in before kernel_main(). */
 
-struct boot_info {
-    uint32_t magic;         // BOOT_INFO_MAGIC
-    uint32_t mem_bytes;     // end of usable RAM
-    uint32_t disk_count;    // hard disks found by the firmware
+#define BOOT_MAX_MEM_REGIONS 32
+
+struct mem_region {
+    uintptr_t base;
+    uintptr_t len;
 };
 
-extern struct boot_info boot_info;  // the kernel's copy, see main()
+struct boot_info {
+    /* RAM the kernel may use: page aligned, sorted, not overlapping, inside
+     * the direct map, and not holding anything still needed (kernel image,
+     * boot page tables, ...). */
+    uint32_t mem_region_count;
+    struct mem_region mem_regions[BOOT_MAX_MEM_REGIONS];
+
+    uint32_t disk_count;    // hard disks the PC BIOS found; 0 elsewhere
+};
+
+extern struct boot_info boot_info;
+
+/* Called by the arch's entry code once boot_info is filled in and the
+ * direct map is set up. Never returns. */
+void kernel_main(void) __attribute__((noreturn));
 
 #endif

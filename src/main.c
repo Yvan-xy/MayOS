@@ -3,16 +3,10 @@
 #include <kernel/init.h>
 #include <kernel/thread.h>
 #include <kernel/boot_info.h>
-#include <arch/layout.h>
 
-
-struct boot_info boot_info;
-
-/* Called by start.s with the physical address of the loader's boot_info. */
-void kernel_main(uint32_t boot_info_phys) {
-    // keep a copy: the loader's memory isn't ours to keep
-    boot_info = *(struct boot_info*)(uintptr_t)(KERNEL_VIRT_BASE + boot_info_phys);
-
+/* The generic kernel starts here, called by the arch's entry code once
+ * boot_info is filled in (src/arch/<arch>/). */
+void kernel_main(void) {
     init_all();
 
     cls();
@@ -22,4 +16,5 @@ void kernel_main(uint32_t boot_info_phys) {
      * filesystem and prints its own prompt. */
     thread_start_init();
     thread_exit(running_thread(), true);
+    PANIC("kernel_main: the main thread was scheduled after exiting");
 }

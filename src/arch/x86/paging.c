@@ -1,183 +1,163 @@
-/* i386 paging: two-level page tables, reached through the recursive mapping
- * (the last page-directory entry points at the page directory itself, so the
- * active page directory is at 0xfffff000 and its page tables start at
- * 0xffc00000). Everything that knows the page-table format lives here.
+/* i386 paging: two-level page tables (kernel/mmu.h's interface).
+ *
+ * The kernel half of every page directory (PDEs 768..1022) points at the
+ * same 255 page tables, which map physical memory at 0xc0000000 and are
+ * filled in once at boot (paging_init). Page tables are reached through
+ * that direct map, so any address space can be edited without switching
+ * to it.
  */
 #include <system.h>
 #include <lib/debug.h>
 #include <arch/gdt.h>
 #include <arch/paging.h>
-#include <dev/console.h>
 #include <kernel/memory.h>
 #include <kernel/thread.h>
 
-#define PG_SIZE 4096
+#define KERNEL_PDE_FIRST    768     // PDE of 0xc0000000
+#define KERNEL_PDE_COUNT    255     // 768..1022; 1023 stays unused
+#define USER_PDE_COUNT      KERNEL_PDE_FIRST
+#define ENTRIES             1024
+#define FRAME(e)            ((e) & 0xfffff000)
 
-/* Get vaddr's PTE address. */
-uint32_t* pte_ptr(uint32_t vaddr) {
-    uint32_t* pte = (uint32_t*)(0xffc00000 + ((vaddr & 0xffc00000) >> 10) + \
-                                PTE_IDX(vaddr) * 4);
-    return pte;
+#define PDE_IDX(va)         ((va) >> 22)
+#define PTE_IDX(va)         (((va) >> 12) & 0x3ff)
+
+static uint32_t* kernel_pgdir(void) {
+    return phys_to_virt(KERNEL_PGDIR_PHYS);
 }
 
-/* Get vaddr's PDE address. */
-uint32_t* pde_ptr(uint32_t vaddr) {
-    uint32_t* pde = (uint32_t*)((0xfffff000) + PDE_IDX(vaddr) * 4);
-    return pde;
+/* Map physical memory [0, mem_end) at 0xc0000000 for the kernel, and drop
+ * what the loader needed: the identity mapping and the recursive PDE. The
+ * loader maps the first 4 MB, which hold the page directory and the page
+ * tables written here. */
+void paging_init(paddr_t mem_end) {
+    uint32_t* pd = kernel_pgdir();
+    uint32_t* pt = phys_to_virt(KERNEL_PT_PHYS);
+    uint32_t i;
+    for (i = 0; i < KERNEL_PDE_COUNT * ENTRIES; i++) {
+        paddr_t pa = (paddr_t)i * PG_SIZE;
+        pt[i] = pa < mem_end ? pa | PG_US_S | PG_RW_W | PG_P_1 : 0;
+    }
+    for (i = 0; i < KERNEL_PDE_COUNT; i++) {
+        pd[KERNEL_PDE_FIRST + i] = (KERNEL_PT_PHYS + i * PG_SIZE) | PG_US_S | PG_RW_W | PG_P_1;
+    }
+    for (i = 0; i < USER_PDE_COUNT; i++) {
+        pd[i] = 0;
+    }
+    pd[ENTRIES - 1] = 0;
+    __asm__ __volatile__ ("movl %0, %%cr3" : : "r" (KERNEL_PGDIR_PHYS) : "memory");
 }
 
-/* Map vaddr to page_phyaddr in the current page directory, creating the page
- * table if needed. Returns false if no page for the page table was left. */
-bool page_table_add(void* _vaddr, void* _page_phyaddr) {
-    uint32_t vaddr = (uint32_t)_vaddr;
-    uint32_t page_phyaddr = (uint32_t)_page_phyaddr;
-    uint32_t* pte = pte_ptr(vaddr);
-    uint32_t* pde = pde_ptr(vaddr);
-    // only user space is reachable from ring 3
-    uint32_t us = vaddr < USER_SPACE_END ? PG_US_U : PG_US_S;
+pgd_t* arch_pgd_create(void) {
+    uint32_t* pd = get_kernel_pages(1);
+    if (pd == NULL) {
+        return NULL;
+    }
+    memcpy(pd + KERNEL_PDE_FIRST, kernel_pgdir() + KERNEL_PDE_FIRST,
+           KERNEL_PDE_COUNT * sizeof(uint32_t));
+    return (pgd_t*)pd;
+}
 
-    if (!(*pde & PG_P_1)) {    // create PDE if not exist
-        uint32_t pde_phyaddr = alloc_page_table_frame();
-        if (pde_phyaddr == 0) {
+static bool pgd_active(pgd_t* pgd) {
+    uint32_t cr3;
+    __asm__ __volatile__ ("movl %%cr3, %0" : "=r" (cr3));
+    return cr3 == virt_to_phys(pgd);
+}
+
+void arch_pgd_free_user(pgd_t* pgd) {
+    uint32_t* pd = (uint32_t*)pgd;
+    uint32_t i;
+    for (i = 0; i < USER_PDE_COUNT; i++) {
+        if (pd[i] & PG_P_1) {
+            free_frame(FRAME(pd[i]));
+            pd[i] = 0;
+        }
+    }
+    if (pgd_active(pgd)) {   // flush the TLB
+        __asm__ __volatile__ ("movl %0, %%cr3" : : "r" (virt_to_phys(pgd)) : "memory");
+    }
+}
+
+void arch_pgd_destroy(pgd_t* pgd) {
+    ASSERT(!pgd_active(pgd));
+    arch_pgd_free_user(pgd);
+    free_kernel_pages(pgd, 1);
+}
+
+/* The PTE of va, or NULL if its page table doesn't exist. */
+static uint32_t* pte_of(pgd_t* pgd, uintptr_t va) {
+    uint32_t pde = ((uint32_t*)pgd)[PDE_IDX(va)];
+    if (!(pde & PG_P_1)) {
+        return NULL;
+    }
+    return (uint32_t*)phys_to_virt(FRAME(pde)) + PTE_IDX(va);
+}
+
+bool arch_map_user_page(pgd_t* pgd, uintptr_t va, paddr_t pa) {
+    ASSERT(va < USER_SPACE_END && va % PG_SIZE == 0 && pa % PG_SIZE == 0);
+    uint32_t* pde = (uint32_t*)pgd + PDE_IDX(va);
+    if (!(*pde & PG_P_1)) {
+        paddr_t table = alloc_frame(PF_KERNEL);     // zeroed
+        if (table == 0) {
             return false;
         }
-
-        *pde = (pde_phyaddr | us | PG_RW_W | PG_P_1);
-
-        /* Clear the new page table through the recursive mapping */
-        memset((void*)((uint32_t)pte & 0xfffff000), 0, PG_SIZE);
+        *pde = table | PG_US_U | PG_RW_W | PG_P_1;
     }
-
-    /* The PTE should not exist. */
+    uint32_t* pte = pte_of(pgd, va);
     if (*pte & PG_P_1) {
-        PANIC("page_table_add: PTE repeat!");
+        PANIC("arch_map_user_page: already mapped");
     }
-    *pte = (page_phyaddr | us | PG_RW_W | PG_P_1);
+    *pte = pa | PG_US_U | PG_RW_W | PG_P_1;
     return true;
 }
 
-/* Map the virtual address to the physical address. */
-uint32_t addr_v2p(uint32_t vaddr) {
-    /* Get the PTE address. */
-    uint32_t* pte = pte_ptr(vaddr);
-
-    /* Clear the attribute bits and add the low 12 bits. */
-    return((*pte & 0xfffff000) + (vaddr & 0x00000fff));
-}
-
-/* Remove the page table entry */
-void page_table_pte_remove(uint32_t vaddr) {
-    uint32_t* pte = pte_ptr(vaddr);
-    *pte &= ~PG_P_1;        // clear the pte's P bit
-    /* invlpg takes the page as a memory operand: "(%0)" names the page at
-     * vaddr. The old `"m" (vaddr)` flushed the page holding the local
-     * variable instead, so freed pages stayed reachable through the TLB. */
-    __asm__ __volatile__ ("invlpg (%0)" : : "r" (vaddr) : "memory");  // update tlb
-}
-
-bool page_mapped(uint32_t vaddr) {
-    // only look at the PTE once its page table is known to exist
-    return (*pde_ptr(vaddr) & PG_P_1) && (*pte_ptr(vaddr) & PG_P_1);
-}
-
-// the page at vaddr is mapped in the current address space, for ring 3
-bool user_page_ok(uint32_t vaddr) {
-    uint32_t pde = *pde_ptr(vaddr);
-    if (!(pde & PG_P_1) || !(pde & PG_US_U)) {
-        return false;
+paddr_t arch_unmap_user_page(pgd_t* pgd, uintptr_t va) {
+    uint32_t* pte = pte_of(pgd, va);
+    if (pte == NULL || !(*pte & PG_P_1)) {
+        return 0;
     }
-    uint32_t pte = *pte_ptr(vaddr);
-    return (pte & PG_P_1) && (pte & PG_US_U);
-}
-
-void page_dir_activate(struct task_struct* pthread) {
-    uint32_t phyaddr = KERNEL_PGDIR_PHYS;
-    if (pthread->pgdir != NULL) {
-        phyaddr = addr_v2p((uint32_t)pthread->pgdir);
+    paddr_t pa = FRAME(*pte);
+    *pte = 0;
+    /* invlpg flushes va from the TLB of the active address space; for any
+     * other one there's nothing cached. */
+    if (pgd_active(pgd)) {
+        __asm__ __volatile__ ("invlpg (%0)" : : "r" (va) : "memory");
     }
-
-    __asm__ __volatile__ ("movl %0, %%cr3" : : "r" (phyaddr) : "memory");
+    return pa;
 }
 
-void process_activate(struct task_struct* pthread) {
-    ASSERT(pthread != NULL);
-    page_dir_activate(pthread);
-    if (pthread->pgdir) {
-        update_tss_esp(pthread);
+paddr_t arch_user_page(pgd_t* pgd, uintptr_t va) {
+    if (va >= USER_SPACE_END) {
+        return 0;
     }
-}
-
-uint32_t* create_page_dir(void) {
-    uint32_t* page_dir_vaddr = get_kernel_pages(1);
-    if (page_dir_vaddr == NULL) {
-        console_put_str("create_page_dir: get_kernel_page failed!\n");
-        return NULL;
+    uint32_t* pte = pte_of(pgd, va);
+    if (pte == NULL || !(*pte & PG_P_1)) {
+        return 0;
     }
-
-    /*  page_dir_vaddr + 0x300*4 --------> 768th in kernel page dir table */
-    memcpy((uint32_t*)((uint32_t)page_dir_vaddr + 0x300*4), \
-           (uint32_t*)(0xfffff000 + 0x300*4), 1024);
-
-    // page dir address store in the last entry of table.
-    // update dir table address as new page dir physical address
-    uint32_t new_page_phy_addr = addr_v2p((uint32_t)page_dir_vaddr);
-    // supervisor-only: through this entry the page tables are mapped
-    page_dir_vaddr[1023] = new_page_phy_addr | PG_US_S | PG_RW_W | PG_P_1;
-    return page_dir_vaddr;
+    return FRAME(*pte);
 }
 
-/* Free a process's user memory:
- *  1. the physical pages its user page tables map
- *  2. the user page tables themselves
- *  3. its user vaddr bitmap
- * Its page directory must be the active one: PTEs are reached through the
- * recursive mapping of the current page directory. The page directory page
- * itself is freed by thread_exit.
- */
-void release_user_memory(struct task_struct* release_thread) {
-    uint32_t* pgdir_vaddr = release_thread->pgdir;
-    uint16_t user_pde_nr = 768, pde_idx = 0;
-    uint32_t pde = 0;
-    uint32_t* v_pde_ptr = NULL;     // v stand for var
-
-    uint16_t user_pte_nr = 1024, pte_idx = 0;
-    uint32_t pte = 0;
-    uint32_t* v_pte_ptr = NULL;
-
-    /* Record the physic address to which the first pte points. */
-    uint32_t* first_pte_vaddr_in_pde = NULL;
-    uint32_t pg_phy_addr = 0;
-
-    /* Collect page frame. */
-    while (pde_idx < user_pde_nr) {
-        v_pde_ptr = pgdir_vaddr + pde_idx;
-        pde = *v_pde_ptr;
-        if (pde & 0x00000001) {
-            // if p bit of the pde, then it may have pte.
-            first_pte_vaddr_in_pde = pte_ptr(pde_idx * 0x400000);   // 4MB
-            pte_idx = 0;
-            while (pte_idx < user_pte_nr) {
-                v_pte_ptr = first_pte_vaddr_in_pde + pte_idx;
-                pte = *v_pte_ptr;
-                if (pte & 0x00000001) {
-                    /* Clear the physic bitmap. */
-                    pg_phy_addr = pte & 0xfffff000;
-                    free_a_phy_page(pg_phy_addr);
-                }
-                pte_idx++;
-            }
-            /* clear pde physic bitmap. */
-            pg_phy_addr = pde & 0xfffff000;
-            free_a_phy_page(pg_phy_addr);
+bool arch_walk_user_pages(pgd_t* pgd, user_page_fn* fn, void* arg) {
+    uint32_t* pd = (uint32_t*)pgd;
+    uint32_t i, j;
+    for (i = 0; i < USER_PDE_COUNT; i++) {
+        if (!(pd[i] & PG_P_1)) {
+            continue;
         }
-        pde_idx++;
+        uint32_t* pt = phys_to_virt(FRAME(pd[i]));
+        for (j = 0; j < ENTRIES; j++) {
+            if ((pt[j] & PG_P_1) && !fn((i << 22) | (j << 12), FRAME(pt[j]), arg)) {
+                return false;
+            }
+        }
     }
+    return true;
+}
 
-    /* Collect the virtual memory pool's physical memory. Round up, like
-     * create_user_vaddr_bitmap does when it allocates the bitmap. */
-    uint32_t bitmap_pg_cnt = DIV_ROUND_UP(
-        release_thread->userprog_vaddr.vaddr_bitmap.bitmap_bytes_len, PG_SIZE);
-    uint8_t* user_vaddr_pool_bitmap =
-        release_thread->userprog_vaddr.vaddr_bitmap.bits;
-    mfree_page(PF_KERNEL, user_vaddr_pool_bitmap, bitmap_pg_cnt);
+void arch_switch_mm(struct task_struct* next) {
+    paddr_t pd = next->pgdir != NULL ? virt_to_phys(next->pgdir) : KERNEL_PGDIR_PHYS;
+    __asm__ __volatile__ ("movl %0, %%cr3" : : "r" (pd) : "memory");
+    if (next->pgdir != NULL) {
+        update_tss_esp(next);   // where traps from ring 3 put their frame
+    }
 }

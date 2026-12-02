@@ -7,7 +7,6 @@
 #include <kernel/memory.h>
 #include <kernel/process.h>
 
-#define PG_SIZE         4096
 #define MAX_PHNUM       64          // program headers we accept
 
 #define ET_EXEC         2
@@ -28,55 +27,34 @@ static bool elf_header_ok(const Elf32_Ehdr* h) {
 
 /* A loadable segment must fit in user space below the stack page. */
 static bool segment_ok(const Elf32_Phdr* ph) {
-    uint32_t end = ph->p_vaddr + ph->p_memsz;
+    uintptr_t end = ph->p_vaddr + ph->p_memsz;
     return ph->p_filesz <= ph->p_memsz
            && ph->p_vaddr >= USER_VADDR_START
            && end >= ph->p_vaddr                    // no overflow
-           && end <= USER_STACK3_VADDR;
-}
-
-/* Unmap and free every user page except the stack page. */
-static void release_old_image(struct task_struct* cur) {
-    bitmap* bm = &cur->userprog_vaddr.vaddr_bitmap;
-    uint32_t total = bm->bitmap_bytes_len * 8;
-    uint32_t bit = 0;
-    while (bit < total) {
-        if (bit % 8 == 0 && bm->bits[bit / 8] == 0) {
-            bit += 8;
-            continue;
-        }
-        uint32_t vaddr = cur->userprog_vaddr.vaddr_start + bit * PG_SIZE;
-        if (bitmap_scan_test(bm, bit) && vaddr != USER_STACK3_VADDR) {
-            mfree_page(PF_USER, (void*)vaddr, 1);
-        }
-        bit++;
-    }
+           && end <= USER_STACK_PAGE;
 }
 
 /* Map [p_vaddr, p_vaddr + p_memsz) and fill it: p_filesz bytes from the
  * file, then zeros (.bss). */
 static bool segment_load(int32_t fd, const Elf32_Phdr* ph) {
-    uint32_t page = ph->p_vaddr & 0xfffff000;
-    uint32_t end = ph->p_vaddr + ph->p_memsz;
+    struct task_struct* cur = running_thread();
+    uintptr_t page = ph->p_vaddr & ~(uintptr_t)(PG_SIZE - 1);
+    uintptr_t end = ph->p_vaddr + ph->p_memsz;
     for (; page < end; page += PG_SIZE) {
-        uint32_t* pde = pde_ptr(page);
-        /* only look at the PTE once its page table is known to exist */
-        if (!(*pde & 0x00000001) || !(*pte_ptr(page) & 0x00000001)) {
-            if (get_a_page(PF_USER, page) == NULL) {    // zeroed
-                return false;
-            }
+        // a page shared with the previous segment is already mapped
+        if (!user_page_present(cur, page) && !user_page_add(cur, page)) {
+            return false;
         }
     }
 
-    /* A page shared with the previous segment is already mapped. */
-    memset((void*)ph->p_vaddr, 0, ph->p_memsz);
+    memset((void*)(uintptr_t)ph->p_vaddr, 0, ph->p_memsz);
     if (ph->p_filesz == 0) {
         return true;
     }
     if (sys_lseek(fd, ph->p_offset, SEEK_SET) != (int32_t)ph->p_offset) {
         return false;
     }
-    return sys_read(fd, (void*)ph->p_vaddr, ph->p_filesz) == (int32_t)ph->p_filesz;
+    return sys_read(fd, (void*)(uintptr_t)ph->p_vaddr, ph->p_filesz) == (int32_t)ph->p_filesz;
 }
 
 #define LOAD_REJECTED   -1      // nothing changed, the caller can carry on
@@ -114,7 +92,7 @@ static int32_t load(const char* pathname) {
         printk("exec: %s: can't read program headers\n", pathname);
         goto out;
     }
-    uint32_t heap_start = USER_VADDR_START;
+    uintptr_t heap_start = USER_VADDR_START;
     for (i = 0; i < elf_header.e_phnum; i++) {
         if (phdrs[i].p_type != PT_LOAD) {
             continue;
@@ -123,7 +101,7 @@ static int32_t load(const char* pathname) {
             printk("exec: %s: bad segment at 0x%x\n", pathname, phdrs[i].p_vaddr);
             goto out;
         }
-        uint32_t seg_end = phdrs[i].p_vaddr + phdrs[i].p_memsz;
+        uintptr_t seg_end = phdrs[i].p_vaddr + phdrs[i].p_memsz;
         if (seg_end > heap_start) {
             heap_start = seg_end;
         }
@@ -132,7 +110,7 @@ static int32_t load(const char* pathname) {
     /* Point of no return: replace the image. */
     struct task_struct* cur = running_thread();
     ret = LOAD_BROKEN;
-    release_old_image(cur);
+    user_pages_release(cur, USER_STACK_PAGE);
 
     /* The old heap went with the old image. The new one starts, empty, on
      * the first page after the last segment (see sys_brk). */
@@ -230,14 +208,11 @@ int32_t sys_execv(const char* path, const char* argv[]) {
     strcpy(cur->name, name);
 
     /* Fresh stack: zero the stack page and put argv at its top. */
-    if (!(*pde_ptr(USER_STACK3_VADDR) & 0x00000001)
-            || !(*pte_ptr(USER_STACK3_VADDR) & 0x00000001)) {
-        if (get_a_page(PF_USER, USER_STACK3_VADDR) == NULL) {
-            kfree(kbuf);
-            sys_exit(-1);
-        }
+    if (!user_page_present(cur, USER_STACK_PAGE) && !user_page_add(cur, USER_STACK_PAGE)) {
+        kfree(kbuf);
+        sys_exit(-1);
     }
-    memset((void*)USER_STACK3_VADDR, 0, PG_SIZE);
+    memset((void*)USER_STACK_PAGE, 0, PG_SIZE);
     uint32_t user_argv = USER_STACK_TOP - args_size;
     memcpy((void*)user_argv, kbuf, args_size);
     kfree(kbuf);

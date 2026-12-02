@@ -4,14 +4,13 @@
 #include <kernel/memory.h>
 #include <kernel/interrupt.h>
 
-#define PG_SIZE 4096
 #define INIT_PID 1
 
 
-/* Free user's resource: memory (see release_user_memory), opened files and
- * directories. */
+/* Free user's resource: memory (the top-level page table goes when the
+ * parent reaps it, see thread_exit), opened files and directories. */
 static void release_prog_resource(struct task_struct* release_thread) {
-    release_user_memory(release_thread);
+    user_pages_release(release_thread, 0);
     close_dir_handles(release_thread->pid);
 
     /* Close the opened files. */

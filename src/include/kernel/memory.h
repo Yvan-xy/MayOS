@@ -1,21 +1,18 @@
 #ifndef MAY_MEMORY_H
 #define MAY_MEMORY_H
 
+/* Physical memory, kernel allocation and user pages (kernel/memory.c). */
+
 #include <lib/list.h>
 #include <kernel/bitmap.h>
+#include <kernel/mmu.h>
 #include <stdint.h>
+#include <stddef.h>
 #include <stdbool.h>
 
 enum pool_flags {
     PF_KERNEL = 1,  // Kernel memory pool
     PF_USER = 2     // User memory pool
-};
-
-#include <arch/paging.h>    // page-table flags and operations
-
-struct virtual_addr {
-    struct _bitmap vaddr_bitmap;
-    uint32_t vaddr_start;
 };
 
 typedef struct _mem_block {
@@ -36,37 +33,35 @@ typedef struct _arena {
 
 #define DESC_CNT 7                  // Number of descriptors 16 ~ 1024
 
-extern struct pool kernel_pool, user_pool;
-void mem_init(uint32_t mem_bytes);
+void mem_init(void);                // from boot_info's memory regions
+void mem_stats(uint32_t* kernel_free_pages, uint32_t* user_free_pages);
 void block_desc_init(mem_block_desc* desc_array);
 
-// static void* vaddr_get(enum pool_flags pf, uint32_t pg_cnt);
-// static void* palloc(struct pool* m_pool);
-// static void page_table_add(void* _vaddr, void* _page_phyaddr);
-void* malloc_page(enum pool_flags pf, uint32_t pg_cnt);
-uint32_t alloc_page_table_frame(void);  // for paging.c: a kernel-pool page, 0 if none
+/* Physical pages ("frames"), zeroed. 0 if the pool is empty. */
+paddr_t alloc_frame(enum pool_flags pf);
+void free_frame(paddr_t pa);
 
+/* Physically contiguous kernel pages, zeroed, at their direct-map address.
+ * NULL if there aren't enough. */
 void* get_kernel_pages(uint32_t pg_cnt);
-void* get_a_page(enum pool_flags pf, uint32_t vaddr);
+void free_kernel_pages(void* vaddr, uint32_t pg_cnt);
 
-void pfree(uint32_t pg_phy_addr);
-void vaddr_remove(enum pool_flags pf, void* _vaddr, uint32_t pg_cnt);
-
-void* get_a_page_without_opvaddrbitmap(enum pool_flags pf, uint32_t vaddr);
-void free_a_phy_page(uint32_t pg_phy_addr);
-void mfree_page(enum pool_flags pf, void* _vaddr, uint32_t pg_cnt);
-
-uint32_t sys_brk(uint32_t new_brk);
-
-/* Checks for pointers that syscalls get from user programs. */
-bool user_range_ok(const void* ptr, uint32_t len);
-bool user_str_ok(const char* str, uint32_t max_len);
-void* kmalloc(uint32_t size);
+/* Kernel memory, the same in every address space. Use it for anything
+ * shared between processes or that outlives the calling syscall. */
+void* kmalloc(size_t size);
 void kfree(void* ptr);
 
-/* Hold both pool locks, user then kernel, e.g. while the page directory of
- * another process is active and blocking would switch it back. */
-void mem_pools_lock(void);
-void mem_pools_unlock(void);
+/* User pages of a process (t->pgdir != NULL). va is page aligned. */
+bool user_page_add(struct task_struct* t, uintptr_t va);      // map a new zeroed page; false if no memory
+void user_page_remove(struct task_struct* t, uintptr_t va);   // unmap and free, if mapped
+bool user_page_present(struct task_struct* t, uintptr_t va);
+void user_pages_release(struct task_struct* t, uintptr_t keep_va);    // all of them except keep_va (0: all)
+bool user_pages_copy(struct task_struct* from, struct task_struct* to);     // false if out of memory
+
+uintptr_t sys_brk(uintptr_t new_brk);
+
+/* Checks for pointers that syscalls get from user programs. */
+bool user_range_ok(const void* ptr, size_t len);
+bool user_str_ok(const char* str, size_t max_len);
 
 #endif

@@ -7,8 +7,6 @@
 #include <kernel/process.h>
 #include <kernel/interrupt.h>
 
-#define PG_SIZE 4096
-
 struct task_struct* main_thread;     // PCB of the main thread
 struct task_struct* idle_thread;     // idle thread
 list thread_ready_list;              // Ready thread list
@@ -123,7 +121,7 @@ void init_thread(struct task_struct* pthread, char* name, int prio) {
         pthread->status = TASK_READY;
     }
 
-    pthread->self_kstack = (uint32_t*)((uintptr_t)pthread + PG_SIZE);
+    pthread->self_kstack = (void*)((uintptr_t)pthread + PG_SIZE);
     pthread->priority = prio;
     pthread->ticks = prio;
     pthread->elapsed_ticks = 0;
@@ -183,16 +181,16 @@ void thread_exit(struct task_struct* thread_over, bool need_schedule) {
 
     /* Read what we need before the PCB page goes away. */
     pid_t pid = thread_over->pid;
-    uint32_t* pgdir = thread_over->pgdir;
+    pgd_t* pgdir = thread_over->pgdir;
 
-    /* Collect page table if it is process. */
+    /* Its address space (the user pages went at exit). */
     if (pgdir) {
-        mfree_page(PF_KERNEL, pgdir, 1);
+        arch_pgd_destroy(pgdir);
     }
 
     /* Collect PCB's page. */
     if (thread_over != main_thread) {
-        mfree_page(PF_KERNEL, thread_over, 1);
+        free_kernel_pages(thread_over, 1);
     }
 
     /* Return pid */
@@ -238,7 +236,7 @@ void schedule() {
     struct task_struct* next = elem2entry(struct task_struct, general_tag, thread_tag);
     next->status = TASK_RUNNING;
 
-    process_activate(next);
+    arch_switch_mm(next);
 
     switch_to(cur, next);
 }

@@ -3,8 +3,6 @@
 #include <arch/context.h>
 #include <kernel/thread.h>
 
-#define PG_SIZE 4096
-
 extern void intr_exit(void);
 
 /* What switch_to (start.s) pops from a thread's kernel stack: callee-saved
@@ -38,9 +36,8 @@ struct task_struct* running_thread(void) {
 void arch_init_thread_stack(struct task_struct* t, thread_entry* entry,
                             thread_func* function, void* arg) {
     /* Below the trap frame, which stays reserved: a user process enters
-     * ring 3 through it (and the CPU builds it on every trap). In bytes:
-     * self_kstack is a uint32_t*, so don't subtract from it directly. */
-    t->self_kstack = (uint32_t*)((uintptr_t)trap_frame(t) - sizeof(struct thread_stack));
+     * ring 3 through it (and the CPU builds it on every trap). */
+    t->self_kstack = (void*)((uintptr_t)trap_frame(t) - sizeof(struct thread_stack));
 
     struct thread_stack* ts = (struct thread_stack*)t->self_kstack;
     ts->ebp = ts->ebx = ts->edi = ts->esi = 0;
@@ -83,5 +80,5 @@ void arch_init_fork_child(struct task_struct* child) {
     struct thread_stack* ts = (struct thread_stack*)((uintptr_t)frame - 5 * sizeof(uint32_t));
     ts->ebp = ts->ebx = ts->edi = ts->esi = 0;
     ts->eip = (thread_entry*)intr_exit;
-    child->self_kstack = (uint32_t*)ts;
+    child->self_kstack = ts;
 }

@@ -27,7 +27,7 @@ VEDIO_DESC:
     SELECTOR_DATA   equ     (0x0002 << 3) + TI_GDT + RPL0
     SELECTOR_VIDEO  equ     (0x0003 << 3) + TI_GDT + RPL0
 
-    ; struct boot_info (src/include/kernel/boot_info.h): the kernel gets its
+    ; struct loader_info (src/arch/x86/setup.c): the kernel gets its
     ; address in ebx and reads the machine's description from it.
     boot_info:
                     dd BOOT_INFO_MAGIC
@@ -229,8 +229,9 @@ setup_page:
     sub eax, 0x1000
     mov [PAGE_DIR_TABLE_POS +  4092], eax       ; last PDE point to PDE start addr
 
-; create PTE
-    mov ecx, 256
+; create PTE: the first 4 MB, which hold the kernel and its page tables
+; (the kernel maps the rest of memory itself, see src/arch/x86/paging.c)
+    mov ecx, 1024
     xor esi,esi
     mov edx, PG_US_S | PG_RW_W | PG_P
 .create_pte:
