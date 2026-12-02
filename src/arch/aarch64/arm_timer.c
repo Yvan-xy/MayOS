@@ -4,10 +4,11 @@
  * the firmware runs at EL2. At EL1 we use the EL1 virtual timer. With VHE
  * the CNTP_*_EL0 encodings reach the EL2 physical timer (CNTHP), which
  * every board with EL2 wires up (QEMU before 9.0 doesn't wire the EL2
- * virtual timer, which the CNTV_*_EL0 encodings would reach). */
+ * virtual timer, which the CNTV_*_EL0 encodings would reach). The device
+ * tree gives both interrupt IDs (board.c). */
 #include <system.h>
 #include <arch/cpu.h>
-#include <arch/virt.h>
+#include <arch/board.h>
 #include <kernel/timer.h>
 #include <kernel/interrupt.h>
 
@@ -47,5 +48,5 @@ void arm_timer_init(void) {
     write_sysreg(0, cntkctl_el1);   // user programs may not touch the timers
     interval = read_sysreg(cntfrq_el0) / HZ;
     timer_set(interval, CTL_ENABLE);
-    irq_register(el2 ? VIRT_TIMER_EL2_IRQ : VIRT_TIMER_IRQ, timer_irq);
+    irq_register(el2 ? board.timer_el2_irq : board.timer_irq, timer_irq);
 }

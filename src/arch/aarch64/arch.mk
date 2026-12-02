@@ -51,9 +51,11 @@ $(BOOT_IMG): $(BUILD)/kernel.elf $(ARCHDIR)/limine.conf
 # 1.0 (modern), and the ESP is never written, so it uses snapshot=on.
 # The firmware, and so the kernel, run at EL1. To run them at EL2 (the
 # kernel then uses VHE): QEMU_MACHINE=virt,virtualization=on QEMU_CPU=max
+# The kernel finds its devices in the device tree, which edk2 only passes
+# on when QEMU gives it no ACPI tables: hence acpi=off.
 QEMU_MACHINE ?= virt
 QEMU_CPU     ?= cortex-a72
-QEMU_FLAGS = -M $(QEMU_MACHINE) -cpu $(QEMU_CPU) -m 256 -no-reboot -nic none \
+QEMU_FLAGS = -M $(QEMU_MACHINE),acpi=off -cpu $(QEMU_CPU) -m 256 -no-reboot -nic none \
              -bios $(FIRMWARE) \
              -global virtio-mmio.force-legacy=false \
              -drive if=none,format=raw,file=$(BOOT_IMG),id=esp,snapshot=on \

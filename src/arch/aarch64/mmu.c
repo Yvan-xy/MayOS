@@ -13,7 +13,7 @@
 #include <lib/debug.h>
 #include <arch/cpu.h>
 #include <arch/mmu.h>
-#include <arch/virt.h>
+#include <arch/board.h>
 #include <kernel/memory.h>
 #include <kernel/thread.h>
 
@@ -126,8 +126,11 @@ static void map_range(uintptr_t va, paddr_t pa, uint64_t len, uint64_t attrs) {
     }
 }
 
-static void map_device(paddr_t pa, uint64_t len) {
-    map_range(phys_map_base + pa, pa, len, DEVICE);
+// a device's registers, in whole pages (virtio transports share pages)
+static void map_device(const struct board_device* d) {
+    paddr_t start = d->base & ~(paddr_t)(PG_SIZE - 1);
+    paddr_t end = DIV_ROUND_UP(d->base + d->size, PG_SIZE) * PG_SIZE;
+    map_range(phys_map_base + start, start, end - start, DEVICE);
 }
 
 static bool in_direct_map(uint64_t type) {
@@ -178,9 +181,12 @@ void mmu_init(struct limine_memmap_response* memmap) {
             map_range(phys_map_base + e->base, e->base, e->length, KERNEL_DATA);
         }
     }
-    map_device(VIRT_GICD_BASE, VIRT_GIC_SIZE);
-    map_device(VIRT_UART_BASE, VIRT_UART_SIZE);
-    map_device(VIRT_VIRTIO_BASE, VIRT_VIRTIO_STRIDE * VIRT_VIRTIO_COUNT);
+    map_device(&board.uart);
+    map_device(&board.gicd);
+    map_device(&board.gicc);
+    for (i = 0; i < board.virtio_count; i++) {
+        map_device(&board.virtio[i]);
+    }
     map_range(KERNEL_VIRT_BASE, kernel_phys_base,
               (uintptr_t)__kernel_end - (uintptr_t)__kernel_start, KERNEL_CODE);
 

@@ -1,12 +1,14 @@
 #ifndef MAY_ARCH_VIRT_H
 #define MAY_ARCH_VIRT_H
 
-/* The board: QEMU's "virt" machine (hw/arm/virt.c), with GICv2. Physical
- * addresses of the devices' registers, and their interrupt IDs. */
+/* QEMU's "virt" machine (hw/arm/virt.c) with GICv2: where its devices are
+ * and their interrupt IDs. Only used when the firmware passes no device
+ * tree (board.c); normally the device tree says all this. */
 
 #define VIRT_GICD_BASE      0x08000000UL    // GIC distributor
+#define VIRT_GICD_SIZE      0x10000UL
 #define VIRT_GICC_BASE      0x08010000UL    // GIC CPU interface
-#define VIRT_GIC_SIZE       0x20000UL
+#define VIRT_GICC_SIZE      0x10000UL
 
 #define VIRT_UART_BASE      0x09000000UL    // PL011
 #define VIRT_UART_SIZE      0x1000UL

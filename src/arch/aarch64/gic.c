@@ -4,7 +4,7 @@
 #include <system.h>
 #include <lib/debug.h>
 #include <arch/regs.h>
-#include <arch/virt.h>
+#include <arch/board.h>
 #include <kernel/mmu.h>
 #include <kernel/interrupt.h>
 
@@ -37,8 +37,8 @@ static inline void reg_write(volatile uint32_t* base, uint32_t off, uint32_t val
 }
 
 void gic_init(void) {
-    gicd = phys_to_virt(VIRT_GICD_BASE);
-    gicc = phys_to_virt(VIRT_GICC_BASE);
+    gicd = phys_to_virt(board.gicd.base);
+    gicc = phys_to_virt(board.gicc.base);
 
     reg_write(gicd, GICD_CTLR, 0);
     uint32_t lines = ((reg_read(gicd, GICD_TYPER) & 0x1f) + 1) * 32;

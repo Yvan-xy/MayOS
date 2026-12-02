@@ -7,7 +7,7 @@
 #include <lib/printk.h>
 #include <arch/cpu.h>
 #include <arch/mmu.h>
-#include <arch/virt.h>
+#include <arch/board.h>
 #include <dev/pl011.h>
 #include <dev/virtio.h>
 #include <kernel/arch.h>
@@ -39,6 +39,11 @@ static volatile struct limine_executable_address_request executable_request = {
     .id = LIMINE_EXECUTABLE_ADDRESS_REQUEST_ID, .revision = 0,
 };
 
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_dtb_request dtb_request = {
+    .id = LIMINE_DTB_REQUEST_ID, .revision = 0,
+};
+
 __attribute__((used, section(".limine_requests_end")))
 static volatile uint64_t requests_end[] = LIMINE_REQUESTS_END_MARKER;
 
@@ -62,15 +67,30 @@ void aarch64_main(void) {
     phys_map_base = hhdm_request.response->offset;
     kernel_phys_base = executable_request.response->physical_base;
 
+    /* The device tree is in firmware memory, mapped by Limine's tables but
+     * not by ours: read it first. */
+    board_init(dtb_request.response ? (void*)dtb_request.response->dtb_ptr : NULL);
     mmu_init(memmap_request.response);
-    pl011_init(phys_to_virt(VIRT_UART_BASE));
+    pl011_init(phys_to_virt(board.uart.base));
     boot_info.disk_count = 0;
 
-    char buf[96];
+    char buf[128];
     sprintf(buf, "aarch64: EL%d, direct map at %p, kernel loaded at %p\n",
             (int)((read_sysreg(CurrentEL) >> 2) & 3), (void*)phys_map_base,
             (void*)kernel_phys_base);
     puts(buf);
+    sprintf(buf, "aarch64: devices from %s: PL011 at %p, GIC at %p, %d virtio-mmio slots\n",
+            board.from_dtb ? "the device tree" : "QEMU virt's map", (void*)board.uart.base,
+            (void*)board.gicd.base, (int)board.virtio_count);
+    puts(buf);
+    if (board.missing != NULL) {
+        puts("aarch64: ");
+        puts(board.missing);
+        puts("\n");
+        if (board.from_dtb && (board.gicd.base == 0 || board.timer_irq == 0)) {
+            PANIC("aarch64: the device tree lacks a device the kernel needs");
+        }
+    }
 
     kernel_main();
 }
@@ -81,10 +101,9 @@ void arch_init(void) {
 
 void arch_init_devices(void) {
     arm_timer_init();
-    pl011_input_init(VIRT_UART_IRQ);
-    int i;
-    for (i = 0; i < VIRT_VIRTIO_COUNT; i++) {
-        virtio_mmio_probe(phys_to_virt(VIRT_VIRTIO_BASE + i * VIRT_VIRTIO_STRIDE),
-                          VIRT_VIRTIO_IRQ + i);
+    pl011_input_init(board.uart.irq);
+    uint32_t i;
+    for (i = 0; i < board.virtio_count; i++) {
+        virtio_mmio_probe(phys_to_virt(board.virtio[i].base), board.virtio[i].irq);
     }
 }

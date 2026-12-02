@@ -83,12 +83,17 @@ your own scenarios.
   * `x86/`: i386, with the BIOS boot loader in `x86/boot/` (real mode to protected
     mode, paging, loads the kernel), GDT/TSS/IDT, the 8259 PIC.
   * `aarch64/`: AArch64 at EL1 with 4 KB pages and 48-bit addresses, entered from
-    Limine (`limine.h` is the protocol's header), GICv2, the generic timer.
+    Limine (`limine.h` is the protocol's header), GICv2, the generic timer. It finds
+    its devices (UART, GIC, timer interrupts, virtio-mmio slots) in the device tree
+    Limine passes on (`board.c`, with the generic parser in `src/lib/fdt.c`). edk2
+    only passes one when QEMU gives it no ACPI tables, so QEMU runs with `acpi=off`;
+    without a device tree the kernel assumes QEMU virt's map (`include/arch/virt.h`).
 * `src/device/`: drivers. Generic: the console (`console.c`, a byte stream with ANSI
   escapes written to every output), console input (`tty.c`), disks and MBR
   partitions (`block.c`). PC: VGA text, 8250 UART, PS/2 keyboard, 8253 timer, IDE.
   QEMU virt: PL011 UART, virtio-blk over virtio-mmio.
-* `src/fs/`, `src/lib/`: the filesystem, kernel support code (exec, printk, locks).
+* `src/fs/`, `src/lib/`: the filesystem, kernel support code (exec, printk, locks, the
+  device tree parser).
 * `src/common/`, `src/include/common/`: code and headers shared by the kernel and user
   programs, including the syscall ABI (`<mayos/*.h>`).
 * `src/user/`: the user library (`lib/`, `include/`), one directory per program, and
