@@ -6,7 +6,7 @@
  * kernel half, shared by every process.
  *
  *   0x400000 .. 0x0000800000000000       user space: program, heap (brk),
- *                                        a guard page, the 16 KB stack
+ *                                        a guard page, the stack (up to 8 MB)
  *   PHYS_MAP_BASE (Limine's HHDM)        the direct map of RAM, plus the
  *                                        devices' registers at the same
  *                                        offset from their physical address
@@ -38,9 +38,10 @@ static inline uintptr_t aarch64_virt_to_phys(uintptr_t va) {
 #define USER_SPACE_END      0x0000800000000000UL
 #define USER_VADDR_START    0x400000UL
 #define USER_STACK_TOP      USER_SPACE_END
-#define USER_STACK_BOTTOM   (USER_STACK_TOP - 4 * PG_SIZE)
+#define USER_STACK_BOTTOM   (USER_STACK_TOP - 4 * PG_SIZE)     // 16 KB to start with
+#define USER_STACK_LIMIT    (USER_STACK_TOP - 0x800000UL)      // grows to 8 MB
 /* The heap may grow up to here, leaving an unmapped guard page below the stack. */
-#define USER_HEAP_LIMIT     (USER_STACK_BOTTOM - PG_SIZE)
+#define USER_HEAP_LIMIT     (USER_STACK_LIMIT - PG_SIZE)
 
 #endif /* __ASSEMBLER__ */
 #endif

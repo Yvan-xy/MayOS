@@ -63,6 +63,11 @@ bool user_pages_copy(struct task_struct* from, struct task_struct* to);     // f
 
 uintptr_t sys_brk(uintptr_t new_brk);
 
+/* A page fault in user mode at addr (a write if write): true if it's
+ * handled and the program can carry on, e.g. its stack grew a page; false
+ * if it touched memory it doesn't have. Call it with interrupts on. */
+bool user_page_fault(uintptr_t addr, bool write);
+
 /* Checks for pointers that syscalls get from user programs. */
 bool user_range_ok(const void* ptr, size_t len);
 bool user_str_ok(const char* str, size_t max_len);

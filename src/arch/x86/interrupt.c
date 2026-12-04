@@ -7,6 +7,7 @@
 #include <dev/console.h>
 #include <kernel/exit.h>
 #include <kernel/thread.h>
+#include <kernel/memory.h>
 #include <kernel/interrupt.h>
 
 /* This array is actually an array of function pointers. We use
@@ -59,6 +60,7 @@ char *exception_messages[] = {
 };
 
 #define INT_PAGE_FAULT 14
+#define PF_ERR_WRITE   0x2      // the page fault's error code: a write
 
 /* All CPU exceptions end up here (interrupt gates, so IF is clear).
  *
@@ -72,6 +74,16 @@ void fault_handler(struct regs *r) {
     uint32_t cr2 = 0;
     if (r->int_no == INT_PAGE_FAULT) {
         __asm__ __volatile__ ("mov %%cr2, %0" : "=r" (cr2));
+    }
+
+    if ((r->cs & 3) == 3 && cur->pgdir != NULL && r->int_no == INT_PAGE_FAULT) {
+        /* Like a syscall: interrupts on (the pools' locks may block). */
+        open_intr();
+        bool handled = user_page_fault(cr2, r->err_code & PF_ERR_WRITE);
+        close_intr();
+        if (handled) {
+            return;     // iret retries the instruction
+        }
     }
 
     if ((r->cs & 3) == 3 && cur->pgdir != NULL) {

@@ -5,6 +5,7 @@
 #define TEST_KERNEL_ADDR        0xc0001500UL    // kernel code
 #define TEST_UNMAPPED_ADDR      0x30000000UL    // nothing is mapped there
 #define TEST_PAGE_TABLE_ADDR    0xc0101000UL    // a page table of the direct map
+#define TEST_STACK_LIMIT        0xbf800000UL    // the stack may grow down to here
 #define TEST_STACK_ADDR         0xbfffff00UL    // in the user stack page
 
 /* The FP rounding mode, the x87 control word's RC: a piece of FP state

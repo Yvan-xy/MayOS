@@ -313,6 +313,31 @@ static void test_read_eof(void) {
     close(fd);
 }
 
+/* The stack grows as deep as the program goes (up to 8 MB): frames of
+ * 1 KB, 200 deep, go well past the pages exec maps. */
+static __attribute__((noinline)) int deep(int n) {
+    volatile char frame[1024];
+    frame[0] = 1;
+    frame[sizeof(frame) - 1] = 1;
+    return n == 0 ? 0 : deep(n - 1) + frame[0];
+}
+
+/* A syscall may write into stack memory the program hasn't touched yet. */
+static __attribute__((noinline)) int read_into_new_stack(void) {
+    char big[64 * 1024];    // its start is far below anything used so far
+    int fd = open("/logo.txt", O_RDONLY);
+    int n = read(fd, big, 16);
+    close(fd);
+    return n;
+}
+
+static void test_stack_growth(void) {
+    CHECK("the stack grows on demand", deep(200) == 200);
+    CHECK("a syscall can use stack the program hasn't touched", read_into_new_stack() == 16);
+    CHECK("below the stack's limit is the guard page",
+          killed_by_touching((char*)TEST_STACK_LIMIT - 1, 1));
+}
+
 /* brk/sbrk move the end of the heap; malloc is built on them */
 static void test_brk(void) {
     char* start = sbrk(0);
@@ -652,6 +677,7 @@ int main(int argc, char** argv) {
     test_overwrite_and_seek();
     test_fork_shared_fd();
     test_bad_pointers();
+    test_stack_growth();
     test_null_segment_syscall();
     CHECK("wait without children returns -1", wait(NULL) == -1);
     test_dir_handles();

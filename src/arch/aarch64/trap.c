@@ -6,6 +6,7 @@
 #include <arch/regs.h>
 #include <kernel/exit.h>
 #include <kernel/thread.h>
+#include <kernel/memory.h>
 #include <kernel/syscall.h>
 #include <kernel/interrupt.h>
 
@@ -21,6 +22,8 @@
 #define EC_DABT_CUR     0x25
 #define EC_SP_ALIGN     0x26
 #define EC_BRK          0x3c
+
+#define ESR_WNR         (1 << 6)    // a data abort's: it was a write
 
 static const char* ec_name(uint32_t ec) {
     switch (ec) {
@@ -51,10 +54,20 @@ void el0_sync_handler(struct regs* r) {
         return;
     }
 
+    uint64_t far = read_sysreg(far_el1);    // before anything can change it
+    if (ec == EC_DABT_LOW || ec == EC_IABT_LOW) {
+        bool write = ec == EC_DABT_LOW && (esr & ESR_WNR);
+        arch_intr_enable();     // like a syscall: the pools' locks may block
+        bool handled = user_page_fault(far, write);
+        arch_intr_disable();
+        if (handled) {
+            return;     // eret retries the instruction
+        }
+    }
+
     struct task_struct* cur = running_thread();
     printk("\n[kernel] %s (pid %d) killed: %s at pc=%p, esr=0x%x, far=%p\n",
-           cur->name, cur->pid, ec_name(ec), (void*)r->elr, (uint32_t)esr,
-           (void*)read_sysreg(far_el1));
+           cur->name, cur->pid, ec_name(ec), (void*)r->elr, (uint32_t)esr, (void*)far);
     arch_intr_enable();     // sys_exit runs in process context, like a syscall
     sys_exit(-1);
 }

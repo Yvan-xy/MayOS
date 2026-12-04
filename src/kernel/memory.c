@@ -395,11 +395,35 @@ bool user_pages_copy(struct task_struct* from, struct task_struct* to) {
     return arch_walk_user_pages(from->pgdir, copy_page, to->pgdir);
 }
 
+// --------------------------------------------------------- user faults --
+
+static bool in_stack(uintptr_t va) {
+    return va >= USER_STACK_LIMIT && va < USER_STACK_TOP;
+}
+
+/* The page at va (page aligned) is mapped in t, now if not before: pages
+ * of the stack are mapped the first time they're used. */
+static bool user_page_reachable(struct task_struct* t, uintptr_t page) {
+    if (user_page_present(t, page)) {
+        return true;
+    }
+    return in_stack(page) && user_page_add(t, page);
+}
+
+bool user_page_fault(uintptr_t addr, bool write UNUSED) {
+    struct task_struct* cur = running_thread();
+    if (cur->pgdir == NULL || addr >= USER_SPACE_END) {
+        return false;
+    }
+    uintptr_t page = addr & ~(uintptr_t)(PG_SIZE - 1);
+    return !user_page_present(cur, page) && user_page_reachable(cur, page);
+}
+
 // ----------------------------------------------- syscall pointer checks --
 
 /* A syscall may use [ptr, ptr + len): it is user space, mapped in the
- * calling process. Processes have one thread, so it stays mapped while the
- * syscall runs. */
+ * calling process (stack pages it hasn't touched yet get mapped now).
+ * Processes have one thread, so it stays mapped while the syscall runs. */
 bool user_range_ok(const void* ptr, size_t len) {
     struct task_struct* cur = running_thread();
     uintptr_t start = (uintptr_t)ptr;
@@ -412,7 +436,7 @@ bool user_range_ok(const void* ptr, size_t len) {
     }
     uintptr_t page;
     for (page = start & ~(uintptr_t)(PG_SIZE - 1); page < end; page += PG_SIZE) {
-        if (!user_page_present(cur, page)) {
+        if (!user_page_reachable(cur, page)) {
             return false;
         }
     }
@@ -430,7 +454,7 @@ bool user_str_ok(const char* str, size_t max_len) {
             return false;
         }
         if ((i == 0 || addr % PG_SIZE == 0)
-                && !user_page_present(cur, addr & ~(uintptr_t)(PG_SIZE - 1))) {
+                && !user_page_reachable(cur, addr & ~(uintptr_t)(PG_SIZE - 1))) {
             return false;
         }
         if (*(const char*)addr == 0) {

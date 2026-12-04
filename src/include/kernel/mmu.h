@@ -16,6 +16,8 @@
  *   USER_VADDR_START     lowest address a program may be loaded at
  *   USER_STACK_BOTTOM    the user stack: [USER_STACK_BOTTOM, USER_STACK_TOP),
  *   USER_STACK_TOP       mapped by exec
+ *   USER_STACK_LIMIT     ... and it grows down to here, a page at a time,
+ *                        as the program touches it
  *   USER_HEAP_LIMIT      brk may not go past this (leaves a guard page)
  *   USER_SPACE_END       user space is [0, USER_SPACE_END)
  */
