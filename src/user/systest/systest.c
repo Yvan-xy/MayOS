@@ -554,6 +554,21 @@ static void test_fp(void) {
           pid > 0 && wait(&status) == pid && status == 0);
 }
 
+/* snprintf never writes past the buffer, and says how long the output
+ * would have been. */
+static void test_format(void) {
+    char small[8];
+    memset(small, 'z', sizeof(small));
+    int n = snprintf(small, sizeof(small), "%s", "abcdefghijkl");
+    CHECK("snprintf cuts output short", n == 12 && !strcmp(small, "abcdefg"));
+    char guard[4] = {'a', 'b', 'c', 'd'};
+    n = snprintf(guard, 1, "%d", 12345);
+    CHECK("snprintf with room for the NUL only", n == 5 && guard[0] == 0 && guard[1] == 'b');
+    char buf[64];
+    snprintf(buf, sizeof(buf), "%d|%x|%c|%s|%%", -2147483647 - 1, 255u, 'q', (char*)NULL);
+    CHECK("snprintf formats", !strcmp(buf, "-2147483648|ff|q|(null)|%"));
+}
+
 static void test_large_stdout_write(void) {
     char buf[1300];
     int i;
@@ -570,7 +585,7 @@ static void test_dirfill(void) {
     const int count = 260;  // 12 direct blocks hold 250 entries besides . and ..
     CHECK("mkdir fill dir", mkdir("/st_fill") == 0);
     for (i = 0; i < count && ok; i++) {
-        sprintf(name, "/st_fill/f%d", i);
+        snprintf(name, sizeof(name), "/st_fill/f%d", i);
         if (create_file(name, "", 0) != 0) {
             printf("create %s failed\n", name);
             ok = 0;
@@ -578,7 +593,7 @@ static void test_dirfill(void) {
     }
     CHECK("create 260 files", ok);
     for (i = 0; i < count && ok; i++) {
-        sprintf(name, "/st_fill/f%d", i);
+        snprintf(name, sizeof(name), "/st_fill/f%d", i);
         if (unlink(name) != 0) {
             printf("unlink %s failed\n", name);
             ok = 0;
@@ -648,6 +663,7 @@ int main(int argc, char** argv) {
     test_dirs();
     process_tests();
     test_fp();
+    test_format();
     test_large_stdout_write();
     return report();
 }

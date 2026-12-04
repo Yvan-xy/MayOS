@@ -62,21 +62,21 @@ void el0_sync_handler(struct regs* r) {
 static void dump(struct regs* r, const char* what) {
     char buf[160];
     struct task_struct* cur = running_thread();
-    sprintf(buf, "\n%s Exception. System Halted!\n", what);
+    snprintf(buf, sizeof(buf), "\n%s Exception. System Halted!\n", what);
     puts(buf);
-    sprintf(buf, "  esr=0x%x elr=%p far=%p spsr=0x%x\n", (uint32_t)read_sysreg(esr_el1),
+    snprintf(buf, sizeof(buf), "  esr=0x%x elr=%p far=%p spsr=0x%x\n", (uint32_t)read_sysreg(esr_el1),
             (void*)r->elr, (void*)read_sysreg(far_el1), (uint32_t)r->spsr);
     puts(buf);
     int i;
     for (i = 0; i < 31; i += 2) {
         if (i == 30) {
-            sprintf(buf, "  x30=%p sp_el0=%p\n", (void*)r->x[30], (void*)r->sp);
+            snprintf(buf, sizeof(buf), "  x30=%p sp_el0=%p\n", (void*)r->x[30], (void*)r->sp);
         } else {
-            sprintf(buf, "  x%d=%p x%d=%p\n", i, (void*)r->x[i], i + 1, (void*)r->x[i + 1]);
+            snprintf(buf, sizeof(buf), "  x%d=%p x%d=%p\n", i, (void*)r->x[i], i + 1, (void*)r->x[i + 1]);
         }
         puts(buf);
     }
-    sprintf(buf, "  task=%s pid=%d\n", cur->name, cur->pid);
+    snprintf(buf, sizeof(buf), "  task=%s pid=%d\n", cur->name, cur->pid);
     puts(buf);
 }
 
@@ -89,7 +89,7 @@ void el1_sync_handler(struct regs* r) {
 
 void bad_exception(struct regs* r, uint64_t vector) {
     char what[40];
-    sprintf(what, "Unexpected (vector %d)", (int)vector);
+    snprintf(what, sizeof(what), "Unexpected (vector %d)", (int)vector);
     dump(r, what);
     arch_halt();
 }

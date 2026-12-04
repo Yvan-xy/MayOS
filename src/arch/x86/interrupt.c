@@ -86,15 +86,15 @@ void fault_handler(struct regs *r) {
     /* Kernel fault. Don't take the console lock: its holder may be what broke. */
     close_intr();
     char buf[160];
-    sprintf(buf, "\n%s Exception. System Halted!\n", what);
+    snprintf(buf, sizeof(buf), "\n%s Exception. System Halted!\n", what);
     puts(buf);
-    sprintf(buf, "  int=%d err=0x%x eip=0x%x cs=0x%x eflags=0x%x cr2=0x%x\n",
+    snprintf(buf, sizeof(buf), "  int=%d err=0x%x eip=0x%x cs=0x%x eflags=0x%x cr2=0x%x\n",
             r->int_no, r->err_code, r->eip, r->cs, r->eflags, cr2);
     puts(buf);
-    sprintf(buf, "  eax=0x%x ebx=0x%x ecx=0x%x edx=0x%x esi=0x%x edi=0x%x ebp=0x%x\n",
+    snprintf(buf, sizeof(buf), "  eax=0x%x ebx=0x%x ecx=0x%x edx=0x%x esi=0x%x edi=0x%x ebp=0x%x\n",
             r->eax, r->ebx, r->ecx, r->edx, r->esi, r->edi, r->ebp);
     puts(buf);
-    sprintf(buf, "  task=%s pid=%d\n", cur->name, cur->pid);
+    snprintf(buf, sizeof(buf), "  task=%s pid=%d\n", cur->name, cur->pid);
     puts(buf);
     arch_halt();
 }

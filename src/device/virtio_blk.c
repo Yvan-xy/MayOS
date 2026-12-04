@@ -277,7 +277,7 @@ void virtio_mmio_probe(volatile void* regs, uint32_t irq) {
         return;
     }
 
-    sprintf(d->blk.name, "vd%c", 'a' + device_count);
+    snprintf(d->blk.name, sizeof(d->blk.name), "vd%c", 'a' + device_count);
     d->blk.boot_disk = false;
     d->blk.read = blk_read;
     d->blk.write = blk_write;

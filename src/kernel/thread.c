@@ -345,7 +345,7 @@ static void pad_print_str(const char* str) {
 
 static void pad_print_int(int32_t value) {
     char buf[PS_COLUMN];
-    sprintf(buf, "%d", value);
+    snprintf(buf, sizeof(buf), "%d", value);
     pad_print_str(buf);
 }
 

@@ -166,7 +166,7 @@ static void ide_read(struct block_device* dev, uint32_t lba, void *buf, uint32_t
             // 4. detect disk status (whether ready to read)
             if (!busy_wait(hd)) {
                 char error[64];
-                sprintf(error, "[ERROR] %s read sector %d FAIL!!!\n", hd->blk.name, lba);
+                snprintf(error, sizeof(error), "[ERROR] %s read sector %d FAIL!!!\n", hd->blk.name, lba);
                 PANIC(error);
             }
 
@@ -215,7 +215,7 @@ static void ide_write(struct block_device* dev, uint32_t lba, const void *buf, u
             // 4. wait until the drive asks for data
             if (!busy_wait(hd)) {
                 char error[64];
-                sprintf(error, "[ERROR] %s write sector %d failed!!!!!!\n", hd->blk.name,
+                snprintf(error, sizeof(error), "[ERROR] %s write sector %d failed!!!!!!\n", hd->blk.name,
                         lba);
                 PANIC(error);
             }
@@ -276,7 +276,7 @@ static void identify_disk(PIDE_DISK hd) {
     // wake
     if (!busy_wait(hd)) {
         char error[64];
-        sprintf(error, "[ERROR]%s identify failed!!!!!!\n", hd->blk.name);
+        snprintf(error, sizeof(error), "[ERROR]%s identify failed!!!!!!\n", hd->blk.name);
         PANIC(error);
     }
     read_from_sector(hd, id_info, 1);
@@ -304,7 +304,7 @@ void ide_init(uint32_t hd_cnt) {    // hd_cnt: disks the firmware found
     // handle disks of each channel
     while (channel_no < channel_cnt) {
         channel = &channels[channel_no];
-        sprintf(channel->name, "ide%d", channel_no);
+        snprintf(channel->name, sizeof(channel->name), "ide%d", channel_no);
 
         // init base port and interrupt vector number of each ide
         switch (channel_no) {
@@ -334,7 +334,7 @@ void ide_init(uint32_t hd_cnt) {    // hd_cnt: disks the firmware found
             PIDE_DISK hd = &channel->devices[dev_no];
             hd->my_channel = channel;
             hd->dev_no = dev_no;
-            sprintf(hd->blk.name, "sd%c", 'a' + channel_no * 2 + dev_no);
+            snprintf(hd->blk.name, sizeof(hd->blk.name), "sd%c", 'a' + channel_no * 2 + dev_no);
             hd->blk.boot_disk = disk_idx == 0;  // sda holds the boot loader and kernel
             hd->blk.read = ide_read;
             hd->blk.write = ide_write;

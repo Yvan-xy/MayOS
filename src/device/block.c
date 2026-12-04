@@ -45,7 +45,7 @@ static void partition_add(struct block_device* hd, partition* part, uint32_t sta
     part->start_lba = start;
     part->sec_cnt = sectors;
     part->my_disk = hd;
-    sprintf(part->name, "%s%d", hd->name, number);
+    snprintf(part->name, sizeof(part->name), "%s%d", hd->name, number);
     list_append(&partition_list, &part->part_tag);
     printk("   %s start_lba:0x%x, sec_cnt:0x%x\n", part->name, start, sectors);
 }

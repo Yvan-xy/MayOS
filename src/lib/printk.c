@@ -12,7 +12,7 @@ void printk(const char *fmt, ...) {
 
     memset(buf, 0, sizeof(buf));
     va_start(args, fmt);
-    vsprintf(buf, fmt, args);
+    vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
     console_put_str(buf);
 }

@@ -8,7 +8,7 @@ uint32_t printf(const char* fmt, ...) {
 
     memset(buf, 0, sizeof(buf));
     va_start(args, fmt);
-    vsprintf(buf, fmt, args);
+    vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
     return write(FD_STDOUT, buf, strlen(buf));
 }

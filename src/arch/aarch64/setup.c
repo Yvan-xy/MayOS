@@ -75,11 +75,11 @@ void aarch64_main(void) {
     boot_info.disk_count = 0;
 
     char buf[128];
-    sprintf(buf, "aarch64: EL%d, direct map at %p, kernel loaded at %p\n",
+    snprintf(buf, sizeof(buf), "aarch64: EL%d, direct map at %p, kernel loaded at %p\n",
             (int)((read_sysreg(CurrentEL) >> 2) & 3), (void*)phys_map_base,
             (void*)kernel_phys_base);
     puts(buf);
-    sprintf(buf, "aarch64: devices from %s: PL011 at %p, GIC at %p, %d virtio-mmio slots\n",
+    snprintf(buf, sizeof(buf), "aarch64: devices from %s: PL011 at %p, GIC at %p, %d virtio-mmio slots\n",
             board.from_dtb ? "the device tree" : "QEMU virt's map", (void*)board.uart.base,
             (void*)board.gicd.base, (int)board.virtio_count);
     puts(buf);
