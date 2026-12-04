@@ -69,9 +69,17 @@ QEMU_FLAGS = -M pc -m 32 -no-reboot \
              -drive file=$(BOOT_IMG),format=raw,if=ide,index=0,media=disk,snapshot=on \
              -drive file=$(1),format=raw,if=ide,index=1,media=disk
 
-# The VGA console is drawn in the terminal. Quit with Esc then 2 (QEMU
-# monitor), then type "quit". Console output is also logged to serial.log.
-QEMU_RUN_FLAGS := -display curses -serial file:$(BUILD)/serial.log
+# The console is COM1, in the terminal, like on aarch64: Ctrl-A then X
+# quits, Ctrl-A then C switches to the QEMU monitor.
+QEMU_RUN_FLAGS := -nographic
+
+# The VGA screen instead, drawn in the terminal with the keyboard as input.
+# QEMU's monitor is Alt-2: Esc and 2 must reach QEMU together (pressed one
+# after the other, QEMU usually sees two keys), then type "quit". Console
+# output is also logged to serial.log.
+.PHONY: run-vga
+run-vga: all
+	$(QEMU) $(call QEMU_FLAGS,$(FS_IMG)) -display curses -serial file:$(BUILD)/serial.log $(QEMU_EXTRA)
 
 # Tests type through the QEMU monitor, so keys reach the PS/2 driver.
 TEST_INPUT := monitor

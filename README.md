@@ -24,7 +24,7 @@ The container is recreated automatically when the `Dockerfile` changes;
 git clone https://github.com/Explainaur/MayOS.git
 cd MayOS
 scripts/dev.sh make                   # build for x86 into build/x86/
-scripts/dev.sh make run               # boot in QEMU, the VGA console drawn in the terminal
+scripts/dev.sh make run               # boot in QEMU, the console (a serial port) in the terminal
 scripts/dev.sh make test              # boot headlessly, run shell commands and /bin/systest
 scripts/dev.sh make ARCH=aarch64 run  # the same for aarch64, in build/aarch64/
 scripts/dev.sh make test-all          # test every architecture
@@ -32,14 +32,21 @@ scripts/dev.sh make test-all          # test every architecture
 
 `ARCH` picks the machine (`x86` by default) for every target. On aarch64 the kernel
 runs at EL1; `QEMU_MACHINE=virt,virtualization=on QEMU_CPU=max` boots the firmware at
-EL2 instead, and the kernel then runs at EL2 with VHE. To quit QEMU:
+EL2 instead, and the kernel then runs at EL2 with VHE.
 
-* x86 (`-display curses`): `Esc` then `2` (QEMU monitor), then type `quit`.
-  Console output is also mirrored to COM1 and saved in `build/x86/serial.log`.
-* aarch64 (`-nographic`, the console is the serial port): `Ctrl-A` then `X`.
+`make run` puts the console in the terminal through the serial port (`-nographic`) on
+both machines: quit with `Ctrl-A` then `X` (`Ctrl-A` then `C` toggles the QEMU monitor).
+
+On x86, `make run-vga` shows the VGA screen instead (`-display curses`), typed into
+through the PS/2 keyboard; console output also goes to `build/x86/serial.log`. To quit,
+open the QEMU monitor with `Alt-2` and type `quit`. QEMU only sees `Alt-2` if `Esc`
+and `2` arrive together: pressed one after the other they usually reach the guest as
+two keys. On a Mac, set the terminal to use Option as Meta (or Esc+) and press
+`Option-2`.
 
 Other targets:
 
+* `make run-vga` (x86): the VGA screen in the terminal, see above
 * `make debug`: like `run`, but QEMU waits for gdb on port 1234
   (`build/<arch>/kernel.elf` has symbols)
 * `make test-dirfill`: slow test that fills a directory past its direct blocks

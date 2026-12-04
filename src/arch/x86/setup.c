@@ -84,6 +84,7 @@ void arch_init(void) {
 
 void arch_init_devices(void) {
     pit_init();
-    keyboard_init();
+    keyboard_init();            // console input from the keyboard (VGA window)
+    uart8250_input_init();      // ... and from COM1 (`make run`'s terminal)
     ide_init(boot_info.disk_count);
 }
