@@ -1,6 +1,7 @@
 /* /bin/sh: the MayOS shell. Builtins: ls cd pwd ps clear mkdir rmdir rm.
- * Anything else is run as a program (fork + execv); there is no PATH, so
- * give the path, e.g. /bin/cat. */
+ * Anything else is run as a program (fork + execv): a name with a '/' is a
+ * path (absolute or from the current directory), a bare name is looked
+ * for in the PATH directories, e.g. cat runs /bin/cat. */
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -12,6 +13,9 @@
 
 #define cmd_len    128
 #define MAX_ARG_NR 16
+/* Where bare command names are looked for, in order, ':' between
+ * directories. MayOS has no environment variables, so it is fixed. */
+#define PATH       "/bin"
 #define UNUSED __attribute__((unused))
 
 // ANSI colours; the console understands these SGR codes
@@ -24,6 +28,7 @@
 #define C_LBLUE     "\033[94m"
 
 static void make_clear_abs_path(char* path, char* wash_buf);
+static bool find_program(const char* name, char* out);
 static void builtin_ls(uint32_t argc, char** argv);
 static char* builtin_cd(uint32_t argc, char** argv);
 static int32_t builtin_mkdir(uint32_t argc, char** argv);
@@ -220,15 +225,15 @@ int main(void) {
                 }
                 printf("child_pid %d, status: %d\n", child_pid, status);
             } else {
-                make_clear_abs_path(argv[0], final_path);
-                argv[0] = final_path;
-                /* Check if file exist */
-                STAT file_stat;
-                memset(&file_stat, 0, sizeof(STAT));
-                if (stat(argv[0], &file_stat) == -1) {
-                    printf("sh: cannot access %s: No such file or directory\n", argv[0]);
+                if (!find_program(argv[0], final_path)) {
+                    if (strchr(argv[0], '/') != NULL) {
+                        printf("sh: cannot access %s: No such file or directory\n", argv[0]);
+                    } else {
+                        printf("sh: %s: command not found\n", argv[0]);
+                    }
                     exit(-1);
                 } else {
+                    argv[0] = final_path;
                     if (!is_elf(final_path)) {
                         printf("sh: %s: is not a executable file\n", argv[0]);
                         exit(-1);
@@ -245,6 +250,32 @@ int main(void) {
     }
 }
 
+
+/* The program a command names: a path if the name has a '/', else the
+ * first PATH directory holding a file of that name. Its absolute path goes
+ * to out (MAX_PATH_LEN bytes); false if there is no such file. */
+static bool find_program(const char* name, char* out) {
+    STAT st;
+    if (strchr(name, '/') != NULL) {
+        make_clear_abs_path((char*)name, out);
+        return out[0] != 0 && stat(out, &st) == 0;
+    }
+    const char* dir = PATH;
+    while (*dir) {
+        const char* end = strchr(dir, ':');
+        int len = end ? end - dir : (int)strlen(dir);
+        if (len + 1 + strlen(name) < MAX_PATH_LEN) {    // dir/name and the NUL
+            memcpy(out, dir, len);
+            out[len] = '/';
+            strcpy(out + len + 1, name);
+            if (stat(out, &st) == 0 && st.st_filetype == FT_REGULAR) {
+                return true;
+            }
+        }
+        dir += len + (end ? 1 : 0);
+    }
+    return false;
+}
 
 // TODO : buf length check
 // parse .. and . of old_abs_path to real_path, and store to new_abs_path

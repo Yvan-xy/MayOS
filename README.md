@@ -129,8 +129,8 @@ memory.
 Each directory `src/user/<name>/` is a program: `make user` compiles its `.c` files, links
 them with the user library `build/<arch>/libMay.a` and writes the ELF file to
 `build/<arch>/user/<name>`, which every build installs as `/bin/<name>`. For example,
-`src/user/cat/` becomes `/bin/cat`. The shell has no `PATH` lookup, so run it as
-`/bin/cat`.
+`src/user/cat/` becomes `/bin/cat`. The shell looks for bare command names in `/bin`
+(its fixed `PATH`), so `cat` runs `/bin/cat`; a name with a `/` is a path.
 
 The first process is `/bin/init` (`src/user/init`), which runs the shell `/bin/sh`
 (`src/user/sh`) and restarts it if it exits.
