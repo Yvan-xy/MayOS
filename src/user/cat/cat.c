@@ -1,45 +1,59 @@
+/* cat [file...]: print the files, or stdin (e.g. from a pipe) if none. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
-int main(int argc, char* argv[]) {
-    if (argc > 2 || argc == 1) {
-        printf("cat: only support 1 argument.\neg: cat filename\n");
-        exit(-2);
-    }
+#define BUF_SIZE 1024
 
-    int buf_size = 1024;
-    char abs_path[512] = {0};
-    void* buf = malloc(buf_size);
-    if (buf == NULL) {
-        printf("cat: malloc memory failed\n");
-        return -1;
-    }
+static char buf[BUF_SIZE];
 
-    if (argv[1][0] != '/') {
-        getcwd(abs_path, 512);
-        strcat(abs_path, "/");
-        strcat(abs_path, argv[1]);
-    } else {
-        strcpy(abs_path, argv[1]);
-    }
-
-    int fd = open(abs_path, O_RDONLY);
-    if (fd == -1) {
-        printf("cat: open: open %s failed\n", argv[1]);
-        return -1;
-    }
-
-    int read_bytes = 0;
-    while (1) {
-        read_bytes = read(fd, buf, buf_size);
-        if (read_bytes <= 0) {     // 0: end of file
-            break;
+// copy fd to stdout until its end: 0, or -1 if a read or write fails
+static int copy(int32_t fd) {
+    int32_t n;
+    while ((n = read(fd, buf, BUF_SIZE)) > 0) {
+        if (write(1, buf, n) != n) {
+            return -1;
         }
-        write(1, buf, read_bytes);
     }
-    free(buf);
-    close(fd);
-    return 0;
+    return n == 0 ? 0 : -1;
+}
+
+int main(int argc, char* argv[]) {
+    if (argc == 1) {
+        return copy(0);
+    }
+    int status = 0, i;
+    for (i = 1; i < argc; i++) {
+        char path[512] = {0};
+        if (argv[i][0] != '/') {    // the kernel takes absolute paths only
+            getcwd(path, sizeof(path));
+            if (strlen(path) + 1 + strlen(argv[i]) >= sizeof(path)) {
+                printf("cat: %s: path too long\n", argv[i]);
+                status = -1;
+                continue;
+            }
+            if (strcmp(path, "/") != 0) {
+                strcat(path, "/");
+            }
+            strcat(path, argv[i]);
+        } else if (strlen(argv[i]) < sizeof(path)) {
+            strcpy(path, argv[i]);
+        } else {
+            printf("cat: %s: path too long\n", argv[i]);
+            status = -1;
+            continue;
+        }
+        int32_t fd = open(path, O_RDONLY);
+        if (fd == -1) {
+            printf("cat: cannot open %s\n", argv[i]);
+            status = -1;
+            continue;
+        }
+        if (copy(fd) == -1) {
+            status = -1;
+        }
+        close(fd);
+    }
+    return status;
 }

@@ -581,6 +581,75 @@ static void test_cow(void) {
     free(heap);
 }
 
+/* Pipes and dup2: what the shell's | < > are built on. */
+static void test_pipes(void) {
+    int32_t fds[2];
+    char buf[64];
+    CHECK("pipe", pipe(fds) == 0 && fds[0] >= 0 && fds[1] >= 0);
+    CHECK("write to a pipe", write(fds[1], "hello", 5) == 5);
+    CHECK("read from it", read(fds[0], buf, sizeof(buf)) == 5 && !memcmp(buf, "hello", 5));
+    CHECK("no seeking on a pipe", lseek(fds[0], 0, SEEK_SET) == -1);
+    close(fds[1]);
+    CHECK("the end once the writer is gone", read(fds[0], buf, sizeof(buf)) == 0);
+    close(fds[0]);
+
+    // more than the pipe holds: the writer waits for the reader, in turns
+    const int total = 20000;
+    pipe(fds);
+    int pid = fork();
+    if (pid == 0) {
+        close(fds[0]);
+        char chunk[1000];
+        int i;
+        for (i = 0; i < 1000; i++) {
+            chunk[i] = (char)(i % 251);
+        }
+        for (i = 0; i < total / 1000; i++) {
+            if (write(fds[1], chunk, sizeof(chunk)) != (int)sizeof(chunk)) {
+                exit(1);
+            }
+        }
+        exit(0);
+    }
+    close(fds[1]);
+    int got = 0, n, ok = 1, status = -1;
+    while ((n = read(fds[0], buf, sizeof(buf))) > 0) {
+        int i;
+        for (i = 0; i < n; i++) {
+            ok = ok && buf[i] == (char)((got + i) % 1000 % 251);
+        }
+        got += n;
+    }
+    close(fds[0]);
+    CHECK("20 KB through a pipe from a child",
+          got == total && ok && pid > 0 && wait(&status) == pid && status == 0);
+
+    pipe(fds);
+    close(fds[0]);
+    CHECK("writing with no reader fails", write(fds[1], "x", 1) == -1);
+    close(fds[1]);
+
+    // a child's stdout into a file
+    pid = fork();
+    if (pid == 0) {
+        int32_t fd = open("/st_out", O_CREAT | O_WRONLY);
+        if (fd == -1 || dup2(fd, 1) != 1) {
+            exit(1);
+        }
+        close(fd);
+        printf("to the file\n");
+        exit(0);
+    }
+    status = -1;
+    wait(&status);
+    int32_t fd = open("/st_out", O_RDONLY);
+    memset(buf, 0, sizeof(buf));
+    n = fd >= 0 ? read(fd, buf, sizeof(buf)) : -1;
+    close(fd);
+    unlink("/st_out");
+    CHECK("dup2 sends stdout to a file", status == 0 && n == 12 && !strcmp(buf, "to the file\n"));
+}
+
 static void test_user_fault(void) {
     int pid = fork();
     if (pid == 0) {
@@ -709,6 +778,7 @@ static int report(void) {
 
 static void process_tests(void) {
     test_cow();
+    test_pipes();
     test_fork_wait();
     test_nested_fork();
     test_fork_heap();

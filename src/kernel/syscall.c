@@ -106,6 +106,21 @@ static intptr_t do_close(ARGS) {
     return sys_close((int32_t)a0);
 }
 
+static intptr_t do_dup2(ARGS) {
+    return sys_dup2((int32_t)a0, (int32_t)a1);
+}
+
+static intptr_t do_pipe(ARGS) {
+    int32_t* user_fds = (int32_t*)a0;
+    int32_t fds[2];
+    if (!user_range_writable(user_fds, sizeof(fds)) || sys_pipe(fds) == -1) {
+        return -1;
+    }
+    user_fds[0] = fds[0];
+    user_fds[1] = fds[1];
+    return 0;
+}
+
 static intptr_t do_lseek(ARGS) {
     return sys_lseek((int32_t)a0, (int32_t)a1, (uint8_t)a2);
 }
@@ -208,6 +223,8 @@ static syscall_fn* const syscall_table[SYSCALL_COUNT] = {
     [SYS_EXECV]     = do_execv,
     [SYS_EXIT]      = do_exit,
     [SYS_WAIT]      = do_wait,
+    [SYS_PIPE]      = do_pipe,
+    [SYS_DUP2]      = do_dup2,
 };
 
 /* The result goes back in the register the arch returns values in; an

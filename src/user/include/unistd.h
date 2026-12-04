@@ -17,11 +17,13 @@ void ps(void);
 // files
 int32_t open(const char* pathname, uint8_t flags);
 int32_t close(int32_t fd);
-int32_t read(int32_t fd, void* buf, uint32_t count);   // 0 at end of file, -1 on error
+int32_t read(int32_t fd, void* buf, uint32_t count);   // 0 at end of file (or Ctrl-D), -1 on error
 int32_t write(int32_t fd, const void* buf, uint32_t count);
 int32_t lseek(int32_t fd, int32_t offset, uint8_t whence);
 int32_t unlink(const char* pathname);
 int32_t stat(const char* path, PSTAT buf);
+int32_t pipe(int32_t fds[2]);           // fds[0] reads what fds[1] writes; 0 or -1
+int32_t dup2(int32_t oldfd, int32_t newfd);    // newfd now means oldfd's file; newfd or -1
 
 // directories
 int32_t mkdir(const char* pathname);

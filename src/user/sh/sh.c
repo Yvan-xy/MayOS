@@ -1,7 +1,13 @@
 /* /bin/sh: the MayOS shell. Builtins: ls cd pwd ps clear mkdir rmdir rm.
  * Anything else is run as a program (fork + execv): a name with a '/' is a
  * path (absolute or from the current directory), a bare name is looked
- * for in the PATH directories, e.g. cat runs /bin/cat. */
+ * for in the PATH directories, e.g. cat runs /bin/cat.
+ *
+ * Commands can be joined into a pipeline with |, and each can take its
+ * input from a file (< file) and send its output to one (> file replaces
+ * it, >> file appends): ls / | cat > /list. Spaces around | < > are
+ * optional. A builtin with neither runs in the shell itself (so cd works);
+ * otherwise every command runs in a child. */
 #include <stddef.h>
 #include <stdbool.h>
 #include <stdio.h>
@@ -71,7 +77,6 @@ static bool is_elf(const char* pathname) {
 }
 
 static char cmd_line[cmd_len] = {0};
-static char* argv[MAX_ARG_NR];
 
 static char cwd_cache[MAX_PATH_LEN] = {0};   // must hold any final_path, see builtin_cd
 static char final_path[MAX_PATH_LEN] = {0};  // path buffer
@@ -88,7 +93,11 @@ static void print_prompt(void) {
 static void readline(char* buf, int32_t count) {
     ASSERT(buf != NULL && count > 0);
     char* pos = buf;
-    while (read(FD_STDIN, pos, 1) != -1) {
+    int32_t n;
+    while ((n = read(FD_STDIN, pos, 1)) != -1) {
+        if (n == 0) {   // Ctrl-D: the shell doesn't end on it
+            continue;
+        }
         switch ((uint8_t)*pos) {
         case '\n':
         case '\r':
@@ -130,45 +139,257 @@ static void readline(char* buf, int32_t count) {
     *pos = 0;
 }
 
-// parse cmd_str with token ( split word ), save pointers to argv table
-static int32_t cmd_parse( char* cmd_str, char** argv, char token ) {
-    ASSERT( cmd_str != NULL );
-    int32_t arg_idx = 0;
-    while ( arg_idx < MAX_ARG_NR ) {
-        argv[ arg_idx ] = NULL;
-        arg_idx++;
-    }
-    char* next = cmd_str;
-    int32_t argc = 0;
-    while ( *next ) {
-        // strip token
-        while ( *next == token ) {
-            next++;
-        }
-        if ( *next == 0 ) {
-            break;
-        }
-        // keep argv[MAX_ARG_NR - 1] for the NULL that ends argv (execv)
-        if ( argc >= MAX_ARG_NR - 1 ) {
-            return -1;
-        }
-        argv[ argc ] = next;
+#define MAX_TOKENS  32
+#define MAX_STAGES  8
 
-        // find next token pos
-        while ( *next && *next != token ) {
-            next++;
-        }
+/* One command of a pipeline. */
+struct stage {
+    char* argv[MAX_ARG_NR];     // NULL-terminated
+    int32_t argc;
+    char* in;                   // < file
+    char* out;                  // > file or >> file
+    bool append;                // >>
+};
 
-        // set token as 0 to close the last word string
-        if ( *next ) {
-            *next++ = 0;
-        }
-        argc++;
-    }
-    return argc;
+static char token_buf[2 * cmd_len];     // every char can be a token of its own
+static char* tokens[MAX_TOKENS];
+static struct stage stages[MAX_STAGES];
+
+static bool is_operator(const char* t) {
+    return !strcmp(t, "|") || !strcmp(t, "<") || !strcmp(t, ">") || !strcmp(t, ">>");
 }
 
-static int32_t argc = -1;
+/* Split line into words and the operators | < > >> (which need no spaces
+ * around them). Returns how many, -1 if too many. */
+static int32_t tokenize(const char* line) {
+    char* out = token_buf;
+    int32_t n = 0;
+    while (*line) {
+        if (*line == ' ') {
+            line++;
+            continue;
+        }
+        if (n == MAX_TOKENS) {
+            return -1;
+        }
+        tokens[n++] = out;
+        if (*line == '|' || *line == '<' || *line == '>') {
+            *out++ = *line;
+            if (line[0] == '>' && line[1] == '>') {
+                *out++ = *++line;
+            }
+            line++;
+        } else {
+            while (*line && *line != ' ' && *line != '|' && *line != '<' && *line != '>') {
+                *out++ = *line++;
+            }
+        }
+        *out++ = 0;
+    }
+    return n;
+}
+
+/* Group the tokens into the commands of a pipeline: how many, or -1 after
+ * saying what's wrong. */
+static int32_t parse_pipeline(int32_t n) {
+    int32_t ns = 0, i;
+    memset(&stages[0], 0, sizeof(stages[0]));
+    for (i = 0; i < n; i++) {
+        char* t = tokens[i];
+        struct stage* st = &stages[ns];
+        if (!strcmp(t, "|")) {
+            if (st->argc == 0) {
+                printf("sh: syntax error: a | needs a command on each side\n");
+                return -1;
+            }
+            if (++ns == MAX_STAGES) {
+                printf("sh: more than %d commands in a pipeline\n", MAX_STAGES);
+                return -1;
+            }
+            memset(&stages[ns], 0, sizeof(stages[ns]));
+        } else if (is_operator(t)) {
+            if (i + 1 == n || is_operator(tokens[i + 1])) {
+                printf("sh: syntax error: %s needs a file name\n", t);
+                return -1;
+            }
+            if (t[0] == '<') {
+                st->in = tokens[++i];
+            } else {
+                st->out = tokens[++i];
+                st->append = t[1] == '>';
+            }
+        } else {
+            // keep argv[MAX_ARG_NR - 1] for the NULL that ends argv (execv)
+            if (st->argc >= MAX_ARG_NR - 1) {
+                printf("num of arguments exceed %d\n", MAX_ARG_NR - 1);
+                return -1;
+            }
+            st->argv[st->argc++] = t;
+        }
+    }
+    if (stages[ns].argc == 0) {
+        printf("sh: syntax error: a command is missing\n");
+        return -1;
+    }
+    return ns + 1;
+}
+
+static bool is_builtin(const char* name) {
+    static const char* const builtins[] = {
+        "ls", "cd", "pwd", "ps", "clear", "mkdir", "rmdir", "rm", NULL
+    };
+    int i;
+    for (i = 0; builtins[i] != NULL; i++) {
+        if (!strcmp(name, builtins[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void run_builtin(int32_t argc, char** argv) {
+    if (!strcmp("ls", argv[0])) {
+        builtin_ls(argc, argv);
+    } else if (!strcmp("cd", argv[0])) {
+        if (builtin_cd(argc, argv) != NULL) {
+            memset(cwd_cache, 0, MAX_PATH_LEN);
+            strcpy(cwd_cache, final_path);
+        }
+    } else if (!strcmp("pwd", argv[0])) {
+        builtin_pwd(argc, argv);
+    } else if (!strcmp("ps", argv[0])) {
+        builtin_ps(argc, argv);
+    } else if (!strcmp("clear", argv[0])) {
+        builtin_clear(argc, argv);
+    } else if (!strcmp("mkdir", argv[0])) {
+        builtin_mkdir(argc, argv);
+    } else if (!strcmp("rmdir", argv[0])) {
+        builtin_rmdir(argc, argv);
+    } else if (!strcmp("rm", argv[0])) {
+        builtin_rm(argc, argv);
+    }
+}
+
+/* In a child: run the program argv names. Doesn't return. */
+static void exec_program(char** argv) {
+    if (!find_program(argv[0], final_path)) {
+        if (strchr(argv[0], '/') != NULL) {
+            printf("sh: cannot access %s: No such file or directory\n", argv[0]);
+        } else {
+            printf("sh: %s: command not found\n", argv[0]);
+        }
+        exit(-1);
+    }
+    argv[0] = final_path;
+    if (!is_elf(final_path)) {
+        printf("sh: %s: is not a executable file\n", argv[0]);
+        exit(-1);
+    }
+    execv(argv[0], (const char**)argv);
+    printf("sh: cannot execute %s\n", argv[0]);
+    exit(-1);
+}
+
+/* In a child: point fd 0 and 1 at the command's < and > files. */
+static bool redirect(struct stage* st) {
+    char path[MAX_PATH_LEN];
+    if (st->in != NULL) {
+        make_clear_abs_path(st->in, path);
+        int32_t fd = path[0] ? open(path, O_RDONLY) : -1;
+        if (fd == -1) {
+            printf("sh: cannot open %s\n", st->in);
+            return false;
+        }
+        dup2(fd, 0);
+        close(fd);
+    }
+    if (st->out != NULL) {
+        make_clear_abs_path(st->out, path);
+        STAT info;
+        bool exists = path[0] && stat(path, &info) == 0;
+        if (exists && info.st_filetype != FT_REGULAR) {
+            printf("sh: %s is not a file\n", st->out);
+            return false;
+        }
+        if (exists && !st->append) {    // > starts the file afresh
+            unlink(path);
+            exists = false;
+        }
+        int32_t fd = !path[0] ? -1 : exists ? open(path, O_WRONLY) : open(path, O_CREAT | O_WRONLY);
+        if (fd == -1) {
+            printf("sh: cannot write %s\n", st->out);
+            return false;
+        }
+        if (exists) {
+            lseek(fd, 0, SEEK_END);
+        }
+        dup2(fd, 1);
+        close(fd);
+    }
+    return true;
+}
+
+/* Run the n commands, each in a child, stdout of one into stdin of the
+ * next through a pipe, and wait for all of them. */
+static void run_pipeline(int32_t n) {
+    int32_t prev_read = -1, started = 0, i;
+    for (i = 0; i < n; i++) {
+        int32_t fds[2] = {-1, -1};
+        if (i < n - 1 && pipe(fds) == -1) {
+            printf("sh: pipe failed\n");
+            break;
+        }
+        int32_t pid = fork();
+        if (pid < 0) {
+            printf("sh: fork failed\n");
+            if (fds[0] != -1) {
+                close(fds[0]);
+                close(fds[1]);
+            }
+            break;
+        }
+        if (pid == 0) {
+            if (prev_read != -1) {
+                dup2(prev_read, 0);
+                close(prev_read);
+            }
+            if (fds[1] != -1) {
+                dup2(fds[1], 1);
+                close(fds[0]);
+                close(fds[1]);
+            }
+            if (!redirect(&stages[i])) {
+                exit(-1);
+            }
+            if (is_builtin(stages[i].argv[0])) {
+                run_builtin(stages[i].argc, stages[i].argv);
+                exit(0);
+            }
+            exec_program(stages[i].argv);
+        }
+        // the shell keeps no pipe ends: only the children use them
+        if (prev_read != -1) {
+            close(prev_read);
+        }
+        if (fds[1] != -1) {
+            close(fds[1]);
+        }
+        prev_read = fds[0];
+        started++;
+    }
+    if (prev_read != -1) {
+        close(prev_read);
+    }
+    while (started-- > 0) {
+        int32_t status;
+        int32_t child_pid = wait(&status);
+        if (child_pid == -1) {
+            printf("sh: wait failed\n");
+            break;
+        }
+        printf("child_pid %d, status: %d\n", child_pid, status);
+    }
+}
 
 int main(void) {
     // a restarted shell starts in / again: clear what the last one left here
@@ -182,70 +403,23 @@ int main(void) {
         if (cmd_line[0] == 0) {
             continue;
         }
-        argc = -1;
-        argc = cmd_parse(cmd_line, argv, ' ');
-        if (argc == -1) {
-            printf("num of arguments exceed %d\n", MAX_ARG_NR - 1);
+        int32_t ntokens = tokenize(cmd_line);
+        if (ntokens == -1) {
+            printf("sh: more than %d words\n", MAX_TOKENS);
             continue;
         }
-        if (argc == 0) {    // only spaces
+        if (ntokens == 0) {    // only spaces
             continue;
         }
-
-        if (!strcmp("ls", argv[0])) {
-            builtin_ls(argc, argv);
-        } else if (!strcmp("cd", argv[0])) {
-            if (builtin_cd(argc, argv) != NULL) {
-                memset(cwd_cache, 0, MAX_PATH_LEN);
-                strcpy(cwd_cache, final_path);
-            }
-        } else if (!strcmp("pwd", argv[0])) {
-            builtin_pwd(argc, argv);
-        } else if (!strcmp("ps", argv[0])) {
-            builtin_ps(argc, argv);
-        } else if (!strcmp("clear", argv[0])) {
-            builtin_clear(argc, argv);
-        } else if (!strcmp("mkdir", argv[0])) {
-            builtin_mkdir(argc, argv);
-        } else if (!strcmp("rmdir", argv[0])) {
-            builtin_rmdir(argc, argv);
-        } else if (!strcmp("rm", argv[0])) {
-            builtin_rm(argc, argv);
+        int32_t nstages = parse_pipeline(ntokens);
+        if (nstages == -1) {
+            continue;
+        }
+        struct stage* st = &stages[0];
+        if (nstages == 1 && st->in == NULL && st->out == NULL && is_builtin(st->argv[0])) {
+            run_builtin(st->argc, st->argv);    // in the shell: cd must change its directory
         } else {
-            int32_t pid = fork();
-            if (pid < 0) {
-                printf("sh: fork failed\n");
-            } else if (pid) {
-                /* parent process */
-                int32_t status;
-                int32_t child_pid = wait(&status);
-                if (child_pid == -1) {
-                    printf("sh: wait failed\n");
-                    continue;
-                }
-                printf("child_pid %d, status: %d\n", child_pid, status);
-            } else {
-                if (!find_program(argv[0], final_path)) {
-                    if (strchr(argv[0], '/') != NULL) {
-                        printf("sh: cannot access %s: No such file or directory\n", argv[0]);
-                    } else {
-                        printf("sh: %s: command not found\n", argv[0]);
-                    }
-                    exit(-1);
-                } else {
-                    argv[0] = final_path;
-                    if (!is_elf(final_path)) {
-                        printf("sh: %s: is not a executable file\n", argv[0]);
-                        exit(-1);
-                    }
-                    execv(argv[0], (const char**)argv);
-                    printf("sh: cannot execute %s\n", argv[0]);
-                    exit(-1);
-                }
-            }
-#if 0
-            printf("Command not found\n");
-#endif
+            run_pipeline(nstages);
         }
     }
 }

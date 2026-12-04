@@ -13,8 +13,8 @@ static void release_prog_resource(struct task_struct* release_thread) {
     user_pages_release(release_thread);
     close_dir_handles(release_thread->pid);
 
-    /* Close the opened files. */
-    uint8_t fd_idx = 3;
+    /* Close the opened files, stdin, stdout and stderr too. */
+    uint8_t fd_idx = 0;
     while (fd_idx < MAX_FILES_OPEN_PER_PROC) {
         if (release_thread->fd_table[fd_idx] != -1) {
             sys_close(fd_idx);

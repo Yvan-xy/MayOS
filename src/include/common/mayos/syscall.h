@@ -33,6 +33,8 @@ typedef enum _SYSCALL_NR {
     SYS_EXECV,
     SYS_EXIT,
     SYS_WAIT,
+    SYS_PIPE,
+    SYS_DUP2,
     SYSCALL_COUNT
 } SYSCALL_NR;
 

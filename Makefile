@@ -209,6 +209,8 @@ test: all
 	    -c 'mkdir /abcdefghijklmnoXYZ' -e 'longer than 15' -c 'ls /' -n abcdefghijklmno \
 	    -c '/bin/cat /logo.txt' -e 'by dyf' \
 	    -c 'cat logo.txt' -e 'by dyf' -c 'nosuchprogram' -e 'command not found' \
+	    -c 'ls / | cat' -e 'logo.txt' -c 'cat</logo.txt|cat|cat' -e 'by dyf' \
+	    -c 'ls / > /list' -c 'pwd>>/list' -c 'cat /list' -e 'logo.txt' -e '^/$$' -c 'rm /list' \
 	    -c '/bin/systest' -e 'systest done: [0-9]+ passed, 0 failed'
 	$(PYTHON) tools/mayfs.py $(TEST_DIR)/fs.img check
 

@@ -1,6 +1,7 @@
 #include <fs/fs.h>
 #include <fs/dir.h>
 #include <fs/file.h>
+#include <fs/pipe.h>
 #include <lib/debug.h>
 #include <lib/printk.h>
 #include <dev/console.h>
@@ -411,14 +412,14 @@ int32_t sys_open( const char* pathname, uint8_t flags ) {
     return fd;
 }
 
-// convert a process's fd (> 2) to its global file table index,
+// convert a process's fd to its global file table index,
 // return -1 if the fd isn't open
 static int32_t fd_local2global( int32_t local_fd ) {
-    if ( local_fd < 3 || local_fd >= MAX_FILES_OPEN_PER_PROC ) {
+    if ( local_fd < 0 || local_fd >= MAX_FILES_OPEN_PER_PROC ) {
         return -1;
     }
     int32_t global_fd = running_thread()->fd_table[ local_fd ];
-    if ( global_fd < 0 || global_fd >= MAX_FILE_OPEN || file_table[ global_fd ].fd_inode == NULL ) {
+    if ( global_fd < 0 || global_fd >= MAX_FILE_OPEN || file_table[ global_fd ].fd_kind == FILE_FREE ) {
         return -1;
     }
     return global_fd;
@@ -430,10 +431,68 @@ int32_t sys_close( int32_t fd ) {
     int32_t ret = -1;  // default fail
     int32_t _fd = fd_local2global( fd );
     if ( _fd != -1 ) {
-        ret = file_close( &file_table[ _fd ] );
         running_thread()->fd_table[ fd ] = -1;  // make fd slot
+        ret = file_put( _fd );
     }
     return ret;
+}
+
+/* Make newfd point where oldfd does (closing newfd first): how the shell
+ * redirects a program's input and output. Returns newfd, -1 on error. */
+int32_t sys_dup2( int32_t oldfd, int32_t newfd ) {
+    int32_t _fd = fd_local2global( oldfd );
+    if ( _fd == -1 || newfd < 0 || newfd >= MAX_FILES_OPEN_PER_PROC ) {
+        return -1;
+    }
+    if ( newfd != oldfd ) {
+        sys_close( newfd );     // if it is open
+        file_dup( _fd );
+        running_thread()->fd_table[ newfd ] = _fd;
+    }
+    return newfd;
+}
+
+/* A new pipe: fds[0] reads, fds[1] writes. 0, or -1 if out of memory or
+ * fds. */
+int32_t sys_pipe( int32_t fds[ 2 ] ) {
+    struct pipe* p = pipe_create();
+    if ( p == NULL ) {
+        return -1;
+    }
+    int32_t ends[ 2 ] = { -1, -1 };
+    int32_t local[ 2 ] = { -1, -1 };
+    int i;
+    for ( i = 0; i < 2; i++ ) {
+        ends[ i ] = get_free_slot_in_global();
+        if ( ends[ i ] == -1 ) {
+            break;
+        }
+        file_table[ ends[ i ] ].fd_kind = FILE_PIPE;
+        file_table[ ends[ i ] ].fd_pipe = p;
+        file_table[ ends[ i ] ].fd_flag = i == 0 ? O_RDONLY : O_WRONLY;
+        file_table[ ends[ i ] ].fd_refs = 1;
+        file_table[ ends[ i ] ].fd_pos = 0;
+        local[ i ] = pcb_fd_install( ends[ i ] );
+        if ( local[ i ] == -1 ) {
+            break;
+        }
+    }
+    if ( local[ 1 ] == -1 ) {   // undo; closing the ends frees the pipe
+        for ( i = 0; i < 2; i++ ) {
+            if ( local[ i ] != -1 ) {
+                running_thread()->fd_table[ local[ i ] ] = -1;
+            }
+            if ( ends[ i ] != -1 ) {
+                file_put( ends[ i ] );
+            } else {
+                pipe_close( p, i == 1 );
+            }
+        }
+        return -1;
+    }
+    fds[ 0 ] = local[ 0 ];
+    fds[ 1 ] = local[ 1 ];
+    return 0;
 }
 
 /*  write count bytes from buf to fd
@@ -441,15 +500,18 @@ int32_t sys_close( int32_t fd ) {
     return -1 if fail
     */
 int32_t sys_write( int32_t fd, const void* buf, uint32_t count ) {
-    if ( fd == FD_STDOUT || fd == FD_STDERR ) {
-        console_put_bytes( buf, count );
-        return count;
-    }
     int32_t _fd = fd_local2global( fd );
     if ( _fd == -1 ) {
         return -1;
     }
     PFILE wr_file = &file_table[ _fd ];
+    if ( wr_file->fd_kind == FILE_CONSOLE ) {
+        console_put_bytes( buf, count );
+        return count;
+    }
+    if ( wr_file->fd_kind == FILE_PIPE ) {
+        return wr_file->fd_flag & O_WRONLY ? pipe_write( wr_file->fd_pipe, buf, count ) : -1;
+    }
     if ( wr_file->fd_flag & O_WRONLY || wr_file->fd_flag & O_RDWR ) {
         return file_write( wr_file, buf, count );
     } else {
@@ -458,25 +520,38 @@ int32_t sys_write( int32_t fd, const void* buf, uint32_t count ) {
     }
 }
 
-// read count bytes from fd file to buf.
+/* From the console: waits for one character, then takes what else has
+ * been typed, up to count. Ctrl-D first is the end of the input (0). */
+static int32_t console_read( char* buf, uint32_t count ) {
+    if ( count == 0 ) {
+        return 0;
+    }
+    char c = tty_getchar();
+    if ( c == TTY_CTRL( 'd' ) ) {
+        return 0;
+    }
+    uint32_t n = 0;
+    buf[ n++ ] = c;
+    while ( n < count && tty_poll( &c ) ) {
+        buf[ n++ ] = c;
+    }
+    return n;
+}
+
+// read count bytes from fd file to buf: 0 at the end, -1 on error
 int32_t sys_read( int32_t fd, void* buf, uint32_t count ) {
-    if ( buf == NULL || fd < 0 || fd == FD_STDOUT || fd == FD_STDERR ) {
+    int32_t _fd = fd_local2global( fd );
+    if ( buf == NULL || _fd == -1 ) {
         return -1;
-    } else if ( fd == FD_STDIN ) {
-        char* buffer = buf;
-        uint32_t bytes_read = 0;
-        while ( bytes_read < count ) {
-            *buffer = tty_getchar();
-            bytes_read++;
-            buffer++;
-        }
-        return ( bytes_read == 0 ? -1 : ( int32_t )bytes_read );
-    } else {
-        int32_t _fd = fd_local2global( fd );
-        if ( _fd == -1 ) {
-            return -1;
-        }
-        return file_read( &file_table[ _fd ], buf, count );
+    }
+    PFILE file = &file_table[ _fd ];
+    switch ( file->fd_kind ) {
+    case FILE_CONSOLE:
+        return console_read( buf, count );
+    case FILE_PIPE:
+        return file->fd_flag & O_WRONLY ? -1 : pipe_read( file->fd_pipe, buf, count );
+    default:
+        return file_read( file, buf, count );
     }
 }
 
@@ -491,6 +566,9 @@ int32_t sys_getsize( int32_t fd ) {
         return -1;
     }
     PFILE pf = &file_table[ _fd ];
+    if ( pf->fd_kind != FILE_INODE ) {
+        return -1;
+    }
     int32_t size = ( int32_t )pf->fd_inode->i_size;
     return size;
 }
@@ -498,7 +576,8 @@ int32_t sys_getsize( int32_t fd ) {
 // reset offset pointer of fd
 int32_t sys_lseek( int32_t fd, int32_t offset, uint8_t whence ) {
     int32_t _fd = fd_local2global( fd );
-    if ( _fd == -1 || whence < SEEK_SET || whence > SEEK_END ) {
+    if ( _fd == -1 || whence < SEEK_SET || whence > SEEK_END
+            || file_table[ _fd ].fd_kind != FILE_INODE ) {   // not on the console or a pipe
         return -1;
     }
     PFILE pf = &file_table[ _fd ];
@@ -992,9 +1071,7 @@ int32_t sys_stat( const char* path, PSTAT buf ) {
         buf->st_filetype = searched_record.file_type;
         buf->st_ino = inode_no;
         ret = 0;
-    } else {
-        printk( "sys_stat: %s not found!\n", path );
-    }
+    }   // not found: just -1, it's a question, not an error
     dir_close( searched_record.parent_dir );
     return ret;
 }
@@ -1043,9 +1120,8 @@ void filesys_init( void ) {
     open_root_dir( cur_part );
     list_init( &open_dir_handles );
 
-    /* init file tabel */
-    uint32_t fd_idx = 0;
-    while ( fd_idx < MAX_FILE_OPEN ) {
-        file_table[ fd_idx++ ].fd_inode = NULL;
-    }
+    /* init file tabel: all free, but the console */
+    memset( file_table, 0, sizeof( file_table ) );
+    file_table[ CONSOLE_FILE ].fd_kind = FILE_CONSOLE;
+    file_table[ CONSOLE_FILE ].fd_flag = O_RDWR;
 }

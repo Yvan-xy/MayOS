@@ -1,5 +1,6 @@
 #include <fs/fs.h>
 #include <fs/file.h>
+#include <fs/pipe.h>
 #include <lib/debug.h>
 #include <lib/printk.h>
 #include <kernel/thread.h>
@@ -12,9 +13,9 @@ FILE file_table[ MAX_FILE_OPEN ];
 // get free slot index in global file_table
 // return -1 if fail
 int32_t get_free_slot_in_global( void ) {
-    uint32_t fd_idx = 3;
+    uint32_t fd_idx = CONSOLE_FILE + 1;
     while ( fd_idx < MAX_FILE_OPEN ) {
-        if ( file_table[ fd_idx ].fd_inode == NULL ) {
+        if ( file_table[ fd_idx ].fd_kind == FILE_FREE ) {
             break;
         }
         fd_idx++;
@@ -26,12 +27,12 @@ int32_t get_free_slot_in_global( void ) {
     return fd_idx;
 }
 
-// install globa_fd_idx to process/thread's fd_table
+// install global_fd_idx in the lowest free fd of the process
 // return index if success
 // return -1 if fail
 int32_t pcb_fd_install( int32_t global_fd_idx ) {
     struct task_struct* cur = running_thread();
-    uint8_t local_fd_idx = 3;  // skip stdin,stdout,stderr
+    uint8_t local_fd_idx = 0;
     while ( local_fd_idx < MAX_FILES_OPEN_PER_PROC ) {
         if ( cur->fd_table[ local_fd_idx ] == -1 ) {  // free_slot
             cur->fd_table[ local_fd_idx ] = global_fd_idx;
@@ -122,6 +123,7 @@ int32_t file_create( PDIR parent_dir, char* filename, uint8_t flag ) {
         goto rollback;
     }
 
+    file_table[ fd_idx ].fd_kind = FILE_INODE;
     file_table[ fd_idx ].fd_inode = new_file_inode;
     file_table[ fd_idx ].fd_pos = 0;
     file_table[ fd_idx ].fd_flag = flag;
@@ -202,6 +204,7 @@ int32_t file_open( uint32_t inode_no, uint8_t flag ) {
         }
     }
 
+    file_table[ fd_idx ].fd_kind = FILE_INODE;
     file_table[ fd_idx ].fd_inode = inode;
     file_table[ fd_idx ].fd_pos = 0;  // reset fd_pos to 0, i.e. point to file head when initially open file
     file_table[ fd_idx ].fd_flag = flag;
@@ -217,19 +220,38 @@ int32_t file_open( uint32_t inode_no, uint8_t flag ) {
 // close file: drop one reference (fork shares open files), release the
 // inode with the last one
 int32_t file_close( PFILE file ) {
-    if ( file == NULL || file->fd_inode == NULL ) {
+    if ( file == NULL || file->fd_kind == FILE_FREE ) {
         return -1;
+    }
+    if ( file->fd_kind == FILE_CONSOLE ) {     // there for good
+        return 0;
     }
     ASSERT( file->fd_refs > 0 );
     if ( --file->fd_refs > 0 ) {
         return 0;
     }
-    if ( file->fd_flag & ( O_WRONLY | O_RDWR ) ) {     // this file held write_deny
-        file->fd_inode->write_deny = false;
+    if ( file->fd_kind == FILE_PIPE ) {
+        pipe_close( file->fd_pipe, ( file->fd_flag & O_WRONLY ) != 0 );
+        file->fd_pipe = NULL;
+    } else {
+        if ( file->fd_flag & ( O_WRONLY | O_RDWR ) ) {     // this file held write_deny
+            file->fd_inode->write_deny = false;
+        }
+        inode_close( file->fd_inode );
+        file->fd_inode = NULL;
     }
-    inode_close( file->fd_inode );
-    file->fd_inode = NULL;
+    file->fd_kind = FILE_FREE;
     return 0;
+}
+
+void file_dup( int32_t global_fd ) {
+    if ( file_table[ global_fd ].fd_kind != FILE_CONSOLE ) {
+        file_table[ global_fd ].fd_refs++;
+    }
+}
+
+int32_t file_put( int32_t global_fd ) {
+    return file_close( &file_table[ global_fd ] );
 }
 
 static int32_t alloc_synced_block( void ) {

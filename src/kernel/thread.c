@@ -135,9 +135,9 @@ void init_thread(struct task_struct* pthread, char* name, int prio) {
     pthread->elapsed_ticks = 0;
     pthread->pgdir = NULL;
 
-    pthread->fd_table[0] = 0;
-    pthread->fd_table[1] = 1;
-    pthread->fd_table[2] = 2;
+    pthread->fd_table[0] = CONSOLE_FILE;    // stdin, stdout, stderr
+    pthread->fd_table[1] = CONSOLE_FILE;
+    pthread->fd_table[2] = CONSOLE_FILE;
     uint8_t fd_idx = 3;
     while (fd_idx < MAX_FILES_OPEN_PER_PROC) {
         pthread->fd_table[fd_idx] = -1;

@@ -116,8 +116,8 @@ To add an architecture, add `src/arch/<arch>/` (with its `arch.mk`) and
 
 The numbers are in `src/include/common/mayos/syscall.h` and the user-side wrappers in
 `src/user/include/unistd.h` and `dirent.h`: getpid, fork, wait, execv, exit, ps, brk/sbrk,
-open, close, read, write, lseek, unlink, stat, mkdir, rmdir, chdir, getcwd, opendir,
-readdir, rewinddir, closedir, putchar, clear. Every syscall takes up to three
+open, close, read, write, lseek, pipe, dup2, unlink, stat, mkdir, rmdir, chdir, getcwd,
+opendir, readdir, rewinddir, closedir, putchar, clear. Every syscall takes up to three
 register-sized arguments: on x86 the number goes in `eax` and the arguments in `ebx`,
 `ecx`, `edx` (`int $0x80`); on aarch64 the number in `x8` and the arguments in
 `x0`-`x2` (`svc #0`). `malloc`/`free` are in the user library, on top of `sbrk`.
@@ -133,7 +133,10 @@ them with the user library `build/<arch>/libMay.a` and writes the ELF file to
 (its fixed `PATH`), so `cat` runs `/bin/cat`; a name with a `/` is a path.
 
 The first process is `/bin/init` (`src/user/init`), which runs the shell `/bin/sh`
-(`src/user/sh`) and restarts it if it exits.
+(`src/user/sh`) and restarts it if it exits. The shell joins commands with `|` and
+redirects them with `<`, `>` and `>>`, e.g. `ls / | cat > /list`; builtins work in
+pipelines too. `cat` with no file copies its input, and Ctrl-D ends input typed at the
+console.
 
 Programs see the headers in `src/user/include` (`stdio.h`, `stdlib.h`, `string.h`,
 `unistd.h`, `dirent.h`, `assert.h`) and `src/include/common`, which the kernel shares:

@@ -32,14 +32,13 @@ static void copy_pcb_stack0(struct task_struct* child_thread,
 
 // the child's fds point at the same open files (and offsets) as the parent's
 static void share_open_files(struct task_struct* thread) {
-    int32_t local_fd = 3, global_fd = 0;
-    while ( local_fd < MAX_FILES_OPEN_PER_PROC ) {
-        global_fd = thread->fd_table[ local_fd ];
+    int32_t local_fd;
+    for (local_fd = 0; local_fd < MAX_FILES_OPEN_PER_PROC; local_fd++) {
+        int32_t global_fd = thread->fd_table[local_fd];
         ASSERT(global_fd < MAX_FILE_OPEN);
-        if ( global_fd != -1 ) {
-            file_table[global_fd].fd_refs++;
+        if (global_fd != -1) {
+            file_dup(global_fd);
         }
-        local_fd++;
     }
 }
 

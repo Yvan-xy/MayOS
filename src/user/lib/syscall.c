@@ -86,6 +86,14 @@ int32_t stat(const char* path, PSTAT buf) {
     return _syscall2(SYS_STAT, path, buf);
 }
 
+int32_t pipe(int32_t fds[2]) {
+    return _syscall1(SYS_PIPE, fds);
+}
+
+int32_t dup2(int32_t oldfd, int32_t newfd) {
+    return _syscall2(SYS_DUP2, oldfd, newfd);
+}
+
 // directories
 
 int32_t mkdir(const char* pathname) {
@@ -124,8 +132,9 @@ void rewinddir(PDIR dir) {
 
 // console
 
+// through fd 1 like printf, so it follows the shell's | and >
 void putchar(char ch) {
-    _syscall1(SYS_PUTCHAR, ch);
+    write(FD_STDOUT, &ch, 1);
 }
 
 void clear(void) {
