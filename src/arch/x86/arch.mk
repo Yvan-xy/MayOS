@@ -69,8 +69,9 @@ QEMU_FLAGS = -M pc -m 32 -no-reboot \
              -drive file=$(BOOT_IMG),format=raw,if=ide,index=0,media=disk,snapshot=on \
              -drive file=$(1),format=raw,if=ide,index=1,media=disk
 
-# The console is COM1, in the terminal, like on aarch64: Ctrl-A then X
-# quits, Ctrl-A then C switches to the QEMU monitor.
+# The console is COM1, in the terminal, like on aarch64: Ctrl-A, then a
+# lowercase x quits (not X or Ctrl-X); Ctrl-A, then c switches to the QEMU
+# monitor.
 QEMU_RUN_FLAGS := -nographic
 
 # The VGA screen instead, drawn in the terminal with the keyboard as input.

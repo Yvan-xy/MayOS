@@ -63,7 +63,8 @@ QEMU_FLAGS = -M $(QEMU_MACHINE),acpi=off -cpu $(QEMU_CPU) -m 256 -no-reboot -nic
              -drive if=none,format=raw,file=$(1),id=fs \
              -device virtio-blk-device,drive=fs
 
-# The console is the serial port, in the terminal. Quit with Ctrl-A then X.
+# The console is the serial port, in the terminal. Quit with Ctrl-A, then a
+# lowercase x (not X or Ctrl-X).
 QEMU_RUN_FLAGS := -nographic
 
 TEST_INPUT := serial

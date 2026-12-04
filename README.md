@@ -35,7 +35,9 @@ runs at EL1; `QEMU_MACHINE=virt,virtualization=on QEMU_CPU=max` boots the firmwa
 EL2 instead, and the kernel then runs at EL2 with VHE.
 
 `make run` puts the console in the terminal through the serial port (`-nographic`) on
-both machines: quit with `Ctrl-A` then `X` (`Ctrl-A` then `C` toggles the QEMU monitor).
+both machines. To quit, press `Ctrl-A`, let go, then press a lowercase `x` (no Shift,
+no Ctrl): QEMU ignores `X` and `Ctrl-X`. `Ctrl-A` then `c` toggles the QEMU monitor,
+and `Ctrl-A` then `h` lists the other keys.
 
 On x86, `make run-vga` shows the VGA screen instead (`-display curses`), typed into
 through the PS/2 keyboard; console output also goes to `build/x86/serial.log`. To quit,
