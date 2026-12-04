@@ -87,46 +87,46 @@ static void inode_delete( PPARTITION part, uint32_t inode_no, void* io_buf ) {
     block_write( part->my_disk, lba, table, 1 );
 }
 
+static void free_block( PPARTITION part, uint32_t lba ) {
+    uint32_t block_bitmap_idx = lba - part->sb->data_start_lba;
+    ASSERT( block_bitmap_idx > 0 );
+    bitmap_set( &part->block_bitmap, block_bitmap_idx, 0 );
+    bitmap_sync( part, block_bitmap_idx, BLOCK_BITMAP );
+}
+
+/* Free the block at lba (0: none) and, for an index block (levels > 0),
+ * the blocks it lists, levels deep. */
+static void free_tree( PPARTITION part, uint32_t lba, int levels ) {
+    if ( lba == 0 ) {
+        return;
+    }
+    if ( levels > 0 ) {
+        uint32_t* table = kmalloc( BLOCK_SIZE );
+        if ( table == NULL ) {
+            PANIC( "free_tree: out of memory" );
+        }
+        block_read( part->my_disk, lba, table, 1 );
+        uint32_t i;
+        for ( i = 0; i < PTRS_PER_BLOCK; i++ ) {
+            free_tree( part, table[ i ], levels - 1 );
+        }
+        kfree( table );
+    }
+    free_block( part, lba );
+}
+
 /* 回收inode的数据块和inode本身 */
 void inode_release( PPARTITION part, uint32_t inode_no ) {
     PINODE inode_to_del = inode_open( part, inode_no );
     ASSERT( inode_to_del->i_number == inode_no );
 
-    // release all blocks of inode
-    uint8_t block_idx = 0, block_cnt = 12;
-    uint32_t block_bitmap_idx;
-    uint32_t all_blocks[ 140 ] = {0};  // 12 direct blocks + 128 indirect blocks
-
-    // 1. store direct blocks to all_blocks
-    while ( block_idx < 12 ) {
-        all_blocks[ block_idx ] = inode_to_del->i_sectors[ block_idx ];
-        block_idx++;
+    // data blocks, then the index blocks that point at them
+    uint32_t i;
+    for ( i = 0; i < DIRECT_BLOCKS; i++ ) {
+        free_tree( part, inode_to_del->i_sectors[ i ], 0 );
     }
-
-    // 2. if indirect blocks table allocated, store 128 indirect blocks to all_blocks[12~] and release indirect blocks table
-    if ( inode_to_del->i_sectors[ 12 ] != 0 ) {
-        block_read( part->my_disk, inode_to_del->i_sectors[ 12 ], all_blocks + 12, 1 );
-        block_cnt = 140;
-
-        // release indirect blocks table
-        block_bitmap_idx = inode_to_del->i_sectors[ 12 ] - part->sb->data_start_lba;
-        ASSERT( block_bitmap_idx > 0 );
-        bitmap_set( &part->block_bitmap, block_bitmap_idx, 0 );
-        bitmap_sync( cur_part, block_bitmap_idx, BLOCK_BITMAP );
-    }
-
-    // 3. release blocks according to the all_blocks
-    block_idx = 0;
-    while ( block_idx < block_cnt ) {
-        if ( all_blocks[ block_idx ] != 0 ) {
-            block_bitmap_idx = 0;
-            block_bitmap_idx = all_blocks[ block_idx ] - part->sb->data_start_lba;
-            ASSERT( block_bitmap_idx > 0 );
-            bitmap_set( &part->block_bitmap, block_bitmap_idx, 0 );
-            bitmap_sync( cur_part, block_bitmap_idx, BLOCK_BITMAP );
-        }
-        block_idx++;
-    }
+    free_tree( part, inode_to_del->i_sectors[ INDIRECT_SLOT ], 1 );
+    free_tree( part, inode_to_del->i_sectors[ DOUBLE_SLOT ], 2 );
 
     // release inode bitmap
     bitmap_set( &part->inode_bitmap, inode_no, 0 );
@@ -152,11 +152,5 @@ void inode_init( uint32_t inode_no, PINODE new_inode ) {
     new_inode->i_open_cnts = 0;
     new_inode->write_deny = false;
 
-    // init i_sectors block tables
-    uint8_t sec_idx = 0;
-    while ( sec_idx < 13 ) {
-        // i_sectors[12] is primary indirect block pointer
-        new_inode->i_sectors[ sec_idx ] = 0;
-        sec_idx++;
-    }
+    memset( new_inode->i_sectors, 0, sizeof( new_inode->i_sectors ) );
 }

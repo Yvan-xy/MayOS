@@ -5,8 +5,6 @@
 #include <kernel/thread.h>
 #include <kernel/interrupt.h>
 
-#define DIRECT_BLOCKS   12
-#define MAX_FILE_BLOCKS 140     // 12 direct + 128 in the single indirect block
 
 // file_table
 FILE file_table[ MAX_FILE_OPEN ];
@@ -234,16 +232,6 @@ int32_t file_close( PFILE file ) {
     return 0;
 }
 
-/* The data blocks of an inode as one array, all_blocks[0..139]: 12 direct
- * blocks, then the 128 entries of the indirect block. 0 = not allocated. */
-static void block_map_load( PINODE inode, uint32_t* all_blocks ) {
-    memset( all_blocks, 0, MAX_FILE_BLOCKS * sizeof( uint32_t ) );
-    memcpy( all_blocks, inode->i_sectors, DIRECT_BLOCKS * sizeof( uint32_t ) );
-    if ( inode->i_sectors[ DIRECT_BLOCKS ] != 0 ) {
-        block_read( cur_part->my_disk, inode->i_sectors[ DIRECT_BLOCKS ], all_blocks + DIRECT_BLOCKS, 1 );
-    }
-}
-
 static int32_t alloc_synced_block( void ) {
     int32_t lba = block_bitmap_alloc( cur_part );
     if ( lba != -1 ) {
@@ -252,33 +240,107 @@ static int32_t alloc_synced_block( void ) {
     return lba;
 }
 
-/* LBA of block idx, allocating it (and the indirect block) if needed. Sets
- * *table_dirty when the indirect block's entries change; the caller writes
- * them back. Returns -1 if the disk is full. */
-static int32_t block_map_get( PINODE inode, uint32_t* all_blocks, uint32_t idx, bool* table_dirty ) {
-    ASSERT( idx < MAX_FILE_BLOCKS );
-    if ( all_blocks[ idx ] != 0 ) {
-        return all_blocks[ idx ];
+/* An index block (a block of block numbers) kept in memory while a read or
+ * write goes through a file; written back when it changed. */
+struct index_cache {
+    uint32_t lba;               // the block in entries, 0 if none
+    bool dirty;
+    uint32_t entries[ PTRS_PER_BLOCK ];
+};
+
+/* The two index blocks a block number may go through: the double-indirect
+ * block, and the single-indirect block below it (or the inode's own). */
+struct bmap_state {
+    struct index_cache top, leaf;
+};
+
+static void cache_flush( struct index_cache* c ) {
+    if ( c->lba != 0 && c->dirty ) {
+        block_write( cur_part->my_disk, c->lba, c->entries, 1 );
+        c->dirty = false;
     }
-    if ( idx >= DIRECT_BLOCKS && inode->i_sectors[ DIRECT_BLOCKS ] == 0 ) {
-        int32_t table = alloc_synced_block();
-        if ( table == -1 ) {
+}
+
+/* Load the index block whose number is in *where into c, first making a
+ * new (empty) one if there is none and create is set. owner is the cache
+ * *where is in, NULL for the inode (synced by the caller). False if there
+ * is none, or the disk is full. */
+static bool index_load( uint32_t* where, struct index_cache* owner, bool create,
+                        struct index_cache* c ) {
+    if ( *where == 0 ) {
+        if ( !create ) {
+            return false;
+        }
+        int32_t lba = alloc_synced_block();
+        if ( lba == -1 ) {
+            return false;
+        }
+        cache_flush( c );
+        memset( c->entries, 0, sizeof( c->entries ) );
+        c->lba = lba;
+        c->dirty = true;
+        *where = lba;
+        if ( owner != NULL ) {
+            owner->dirty = true;
+        }
+        return true;
+    }
+    if ( c->lba != *where ) {
+        cache_flush( c );
+        block_read( cur_part->my_disk, *where, c->entries, 1 );
+        c->lba = *where;
+    }
+    return true;
+}
+
+/* The data block whose number is in *where, allocated if there is none and
+ * create is set (*fresh then tells). 0: a hole; -1: the disk is full. */
+static int32_t data_block( uint32_t* where, struct index_cache* owner, bool create, bool* fresh ) {
+    if ( *where == 0 && create ) {
+        int32_t lba = alloc_synced_block();
+        if ( lba == -1 ) {
             return -1;
         }
-        inode->i_sectors[ DIRECT_BLOCKS ] = table;
-        *table_dirty = true;
+        *where = lba;
+        *fresh = true;
+        if ( owner != NULL ) {
+            owner->dirty = true;
+        }
     }
-    int32_t lba = alloc_synced_block();
-    if ( lba == -1 ) {
-        return -1;
-    }
-    all_blocks[ idx ] = lba;
+    return *where;
+}
+
+/* The LBA of block idx of inode: 12 direct blocks, then 128 through the
+ * single-indirect block, then 128 * 128 through the double-indirect one.
+ * With create, missing blocks (data and index) are allocated. Returns 0
+ * for a hole, -1 if the disk is full; *fresh says the block is new. */
+static int32_t bmap( PINODE inode, uint32_t idx, bool create, struct bmap_state* st, bool* fresh ) {
+    *fresh = false;
+    ASSERT( idx < MAX_FILE_BLOCKS );
     if ( idx < DIRECT_BLOCKS ) {
-        inode->i_sectors[ idx ] = lba;
-    } else {
-        *table_dirty = true;
+        return data_block( &inode->i_sectors[ idx ], NULL, create, fresh );
     }
-    return lba;
+    idx -= DIRECT_BLOCKS;
+    uint32_t* table = &inode->i_sectors[ INDIRECT_SLOT ];
+    struct index_cache* owner = NULL;
+    if ( idx >= PTRS_PER_BLOCK ) {
+        idx -= PTRS_PER_BLOCK;
+        if ( !index_load( &inode->i_sectors[ DOUBLE_SLOT ], NULL, create, &st->top ) ) {
+            return create ? -1 : 0;
+        }
+        table = &st->top.entries[ idx / PTRS_PER_BLOCK ];
+        owner = &st->top;
+        idx %= PTRS_PER_BLOCK;
+    }
+    if ( !index_load( table, owner, create, &st->leaf ) ) {
+        return create ? -1 : 0;
+    }
+    return data_block( &st->leaf.entries[ idx ], &st->leaf, create, fresh );
+}
+
+static void bmap_done( struct bmap_state* st ) {
+    cache_flush( &st->leaf );
+    cache_flush( &st->top );
 }
 
 /*  write count bytes from buf to file at its current position, growing the
@@ -299,18 +361,16 @@ int32_t file_write( PFILE file, const void* buf, uint32_t count ) {
 
     // 2 sectors: inode_sync may read an inode spanning two sectors into it
     uint8_t* io_buf = kmalloc( 2 * BLOCK_SIZE );
-    uint32_t* all_blocks = kmalloc( MAX_FILE_BLOCKS * sizeof( uint32_t ) );
-    if ( io_buf == NULL || all_blocks == NULL ) {
+    struct bmap_state* st = kmalloc( sizeof( *st ) );     // zeroed: no index block loaded
+    if ( io_buf == NULL || st == NULL ) {
         printk( "file_write: kmalloc failed\n" );
         kfree( io_buf );
-        kfree( all_blocks );
+        kfree( st );
         return -1;
     }
-    block_map_load( inode, all_blocks );
 
     const uint8_t* src = buf;
     uint32_t written = 0;
-    bool table_dirty = false;
     while ( written < count ) {
         uint32_t idx = pos / BLOCK_SIZE;
         uint32_t off = pos % BLOCK_SIZE;
@@ -319,8 +379,8 @@ int32_t file_write( PFILE file, const void* buf, uint32_t count ) {
             chunk = count - written;
         }
 
-        bool fresh = all_blocks[ idx ] == 0;
-        int32_t lba = block_map_get( inode, all_blocks, idx, &table_dirty );
+        bool fresh;
+        int32_t lba = bmap( inode, idx, true, st, &fresh );
         if ( lba == -1 ) {
             printk( "file_write: disk full\n" );
             break;
@@ -339,16 +399,14 @@ int32_t file_write( PFILE file, const void* buf, uint32_t count ) {
         written += chunk;
     }
 
-    if ( table_dirty ) {
-        block_write( cur_part->my_disk, inode->i_sectors[ DIRECT_BLOCKS ], all_blocks + DIRECT_BLOCKS, 1 );
-    }
+    bmap_done( st );
     if ( pos > inode->i_size ) {
         inode->i_size = pos;
     }
     file->fd_pos = pos;
     inode_sync( cur_part, inode, io_buf );
 
-    kfree( all_blocks );
+    kfree( st );
     kfree( io_buf );
     return written > 0 ? ( int32_t )written : -1;
 }
@@ -370,14 +428,13 @@ int32_t file_read( PFILE file, void* buf, uint32_t count ) {
     }
 
     uint8_t* io_buf = kmalloc( BLOCK_SIZE );
-    uint32_t* all_blocks = kmalloc( MAX_FILE_BLOCKS * sizeof( uint32_t ) );
-    if ( io_buf == NULL || all_blocks == NULL ) {
+    struct bmap_state* st = kmalloc( sizeof( *st ) );
+    if ( io_buf == NULL || st == NULL ) {
         printk( "file_read: kmalloc failed\n" );
         kfree( io_buf );
-        kfree( all_blocks );
+        kfree( st );
         return -1;
     }
-    block_map_load( inode, all_blocks );
 
     uint8_t* dst = buf;
     uint32_t done = 0;
@@ -389,10 +446,12 @@ int32_t file_read( PFILE file, void* buf, uint32_t count ) {
             chunk = size - done;
         }
 
-        if ( all_blocks[ idx ] == 0 ) {     // hole: reads as zeros
+        bool fresh;
+        int32_t lba = bmap( inode, idx, false, st, &fresh );
+        if ( lba == 0 ) {     // hole: reads as zeros
             memset( io_buf, 0, BLOCK_SIZE );
         } else {
-            block_read( cur_part->my_disk, all_blocks[ idx ], io_buf, 1 );
+            block_read( cur_part->my_disk, lba, io_buf, 1 );
         }
         memcpy( dst + done, io_buf + off, chunk );
 
@@ -400,7 +459,7 @@ int32_t file_read( PFILE file, void* buf, uint32_t count ) {
         done += chunk;
     }
 
-    kfree( all_blocks );
+    kfree( st );
     kfree( io_buf );
     return done;
 }

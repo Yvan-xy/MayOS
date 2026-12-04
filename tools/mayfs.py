@@ -13,9 +13,10 @@
 IMAGE is a whole disk with an MBR partition table; --part N picks primary
 partition N (default 1, i.e. sdb1). Never use it on an image QEMU has open.
 
-The on-disk format mirrors src/fs: 512-byte blocks, 76-byte inodes with 12
-direct blocks and one single-indirect block, 24-byte directory entries. All
-block addresses are absolute disk LBAs. Block bitmap bit i is the block at
+The on-disk format mirrors src/fs: 512-byte blocks, 64-byte inodes with 12
+direct blocks, a single-indirect and a double-indirect block (directories
+use the first two kinds only), 24-byte directory entries. All block
+addresses are absolute disk LBAs. Block bitmap bit i is the block at
 data_start_lba + i; inode bitmap bit i is inode i.
 """
 
@@ -30,15 +31,18 @@ MAX_FILES = 4096           # inodes per partition (MAX_FILES_PER_PART)
 BITS_PER_SECTOR = SECTOR * 8
 PART_START = 2048          # first sector of the partition mkfs creates
 INODE_SIZE = 64
-# i_number, i_size, i_sectors[13], reserved (struct disk_inode in src/include/fs/inode.h)
-INODE_FMT = "<2I13II"
+# i_number, i_size, i_sectors[14] (struct disk_inode in src/include/fs/inode.h)
+INODE_FMT = "<2I14I"
+INODE_SECTORS = 14
 DIRENT_SIZE = 24
 DIRENT_FMT = "<16sII"
 FT_UNKNOWN, FT_REGULAR, FT_DIRECTORY = 0, 1, 2
 NAME_MAX = 15          # filename[16] keeps a NUL terminator
-DIRECT = 12
+DIRECT = 12                # i_sectors[0..11]: data blocks
+INDIRECT = 12              # i_sectors[12]: a block of PTRS_PER_BLOCK data block numbers
+DOUBLE = 13                # i_sectors[13]: a block of PTRS_PER_BLOCK INDIRECT-like blocks
 PTRS_PER_BLOCK = SECTOR // 4
-MAX_BLOCKS = DIRECT + PTRS_PER_BLOCK
+MAX_BLOCKS = DIRECT + PTRS_PER_BLOCK + PTRS_PER_BLOCK * PTRS_PER_BLOCK
 ENTRIES_PER_BLOCK = SECTOR // DIRENT_SIZE
 
 assert struct.calcsize(INODE_FMT) == INODE_SIZE
@@ -104,7 +108,7 @@ def mkfs(path, total_sectors):
         f.seek(ib_lba * SECTOR)
         f.write(ib)
 
-        root = struct.pack(INODE_FMT, 0, 2 * DIRENT_SIZE, data_lba, *([0] * 12), 0)
+        root = struct.pack(INODE_FMT, 0, 2 * DIRENT_SIZE, data_lba, *([0] * (INODE_SECTORS - 1)))
         f.seek(it_lba * SECTOR)
         f.write(root)
 
@@ -197,13 +201,13 @@ class Fs:
     def read_inode(self, ino):
         lba, off, n = self._inode_pos(ino)
         f = struct.unpack(INODE_FMT, self.read(lba, n)[off:off + INODE_SIZE])
-        return Inode(f[0], f[1], f[2:15])
+        return Inode(f[0], f[1], f[2:2 + INODE_SECTORS])
 
     def write_inode(self, inode):
         lba, off, n = self._inode_pos(inode.no)
         data = bytearray(self.read(lba, n))
         data[off:off + INODE_SIZE] = struct.pack(
-            INODE_FMT, inode.no, inode.size, *inode.sectors, 0)
+            INODE_FMT, inode.no, inode.size, *inode.sectors)
         self.write(lba, bytes(data))
 
     def clear_inode(self, ino):
@@ -212,31 +216,57 @@ class Fs:
         data[off:off + INODE_SIZE] = bytes(INODE_SIZE)
         self.write(lba, bytes(data))
 
+    def _table(self, lba):
+        return list(struct.unpack(f"<{PTRS_PER_BLOCK}I", self.read(lba))) if lba \
+            else [0] * PTRS_PER_BLOCK
+
+    def index_blocks(self, inode):
+        """The blocks of an inode that hold block numbers, not data."""
+        tables = [lba for lba in (inode.sectors[INDIRECT], inode.sectors[DOUBLE]) if lba]
+        tables += [lba for lba in self._table(inode.sectors[DOUBLE]) if lba]
+        return tables
+
     def block_list(self, inode):
-        """All 140 block slots of an inode (0 = unallocated)."""
-        blocks = inode.sectors[:DIRECT]
-        if inode.sectors[DIRECT]:
-            blocks += struct.unpack(f"<{PTRS_PER_BLOCK}I", self.read(inode.sectors[DIRECT]))
-        else:
-            blocks += [0] * PTRS_PER_BLOCK
-        return list(blocks)
+        """Every data block slot of an inode, in file order (0 = unallocated)."""
+        blocks = list(inode.sectors[:DIRECT]) + self._table(inode.sectors[INDIRECT])
+        if inode.sectors[DOUBLE]:
+            for table in self._table(inode.sectors[DOUBLE]):
+                blocks += self._table(table)
+        return blocks
+
+    def _new_table(self):
+        lba = self.alloc_block()
+        self.write(lba, bytes(SECTOR))
+        return lba
+
+    def _set_in_table(self, table, slot, lba):
+        entries = self._table(table)
+        entries[slot] = lba
+        self.write(table, struct.pack(f"<{PTRS_PER_BLOCK}I", *entries))
 
     def set_block(self, inode, idx, lba):
         if idx < DIRECT:
             inode.sectors[idx] = lba
             return
-        if not inode.sectors[DIRECT]:
-            inode.sectors[DIRECT] = self.alloc_block()
-        table = list(struct.unpack(f"<{PTRS_PER_BLOCK}I", self.read(inode.sectors[DIRECT])))
-        table[idx - DIRECT] = lba
-        self.write(inode.sectors[DIRECT], struct.pack(f"<{PTRS_PER_BLOCK}I", *table))
+        idx -= DIRECT
+        if idx < PTRS_PER_BLOCK:
+            if not inode.sectors[INDIRECT]:
+                inode.sectors[INDIRECT] = self._new_table()
+            self._set_in_table(inode.sectors[INDIRECT], idx, lba)
+            return
+        idx -= PTRS_PER_BLOCK
+        if not inode.sectors[DOUBLE]:
+            inode.sectors[DOUBLE] = self._new_table()
+        table = self._table(inode.sectors[DOUBLE])[idx // PTRS_PER_BLOCK]
+        if not table:
+            table = self._new_table()
+            self._set_in_table(inode.sectors[DOUBLE], idx // PTRS_PER_BLOCK, table)
+        self._set_in_table(table, idx % PTRS_PER_BLOCK, lba)
 
     def free_inode_blocks(self, inode):
-        for lba in self.block_list(inode):
+        for lba in self.block_list(inode) + self.index_blocks(inode):
             if lba:
                 self.free_block(lba)
-        if inode.sectors[DIRECT]:
-            self.free_block(inode.sectors[DIRECT])
 
     # -- directories ------------------------------------------------------
 
@@ -354,7 +384,7 @@ class Fs:
                 raise FsError(f"{path}: exists and is not a regular file")
             self.rm(path)
             parent = self.read_inode(parent.no)
-        inode = Inode(self.alloc_inode(), len(data), [0] * 13)
+        inode = Inode(self.alloc_inode(), len(data), [0] * INODE_SECTORS)
         for i in range(nblocks):
             lba = self.alloc_block()
             chunk = data[i * SECTOR:(i + 1) * SECTOR]
@@ -378,7 +408,7 @@ class Fs:
         parent, name = self.split_parent(path)
         if self.lookup(parent, name) is not None:
             raise FsError(f"{path}: already exists")
-        inode = Inode(self.alloc_inode(), 2 * DIRENT_SIZE, [0] * 13)
+        inode = Inode(self.alloc_inode(), 2 * DIRENT_SIZE, [0] * INODE_SECTORS)
         lba = self.alloc_block()
         inode.sectors[0] = lba
         self.write(lba, struct.pack(DIRENT_FMT, b".", inode.no, FT_DIRECTORY)
@@ -445,8 +475,8 @@ class Fs:
             inode = self.read_inode(ino)
             if inode.no != ino:
                 errors.append(f"{path}: inode {ino} stores i_number {inode.no}")
-            if inode.sectors[DIRECT]:
-                claim_block(inode.sectors[DIRECT], path + " (indirect table)")
+            for table in self.index_blocks(inode):
+                claim_block(table, path + " (index block)")
             blocks = self.block_list(inode)
             for lba in blocks:
                 if lba:

@@ -104,6 +104,40 @@ static void test_file_roundtrip(int len) {
 
 /* Appending to a file whose size is a multiple of 512 used to write the new
  * block to LBA 0 of the disk. */
+/* 300 KB: past the 12 direct and 128 single-indirect blocks (70 KB), into
+ * the double-indirect ones. */
+static void test_big_file(void) {
+    const int size = 300 * 1024;
+    char* buf = malloc(size);
+    char* back = malloc(size);
+    if (buf == NULL || back == NULL) {
+        CHECK("malloc for the big file", 0);
+        return;
+    }
+    int i;
+    for (i = 0; i < size; i++) {
+        buf[i] = (char)(i * 7 + i / 512);
+    }
+    int fd = open("/st_big", O_CREAT | O_RDWR);
+    CHECK("write a 300 KB file", fd >= 0 && write(fd, buf, size) == size);
+    close(fd);
+
+    STAT st;
+    CHECK("its size", stat("/st_big", &st) == 0 && st.st_size == (uint32_t)size);
+    fd = open("/st_big", O_RDONLY);
+    memset(back, 0, size);
+    CHECK("read it back", read(fd, back, size) == size && memcmp(buf, back, size) == 0);
+    const int deep = 290 * 1024 + 3;    // in the double-indirect range
+    memset(back, 0, 100);
+    CHECK("read deep inside it",
+          lseek(fd, deep, SEEK_SET) == deep && read(fd, back, 100) == 100
+          && memcmp(buf + deep, back, 100) == 0);
+    close(fd);
+    CHECK("unlink it", unlink("/st_big") == 0);
+    free(buf);
+    free(back);
+}
+
 static void test_append_at_block_boundary(void) {
     const char* path = "/st_append";
     char buf[700], back[720];
@@ -714,6 +748,7 @@ int main(int argc, char** argv) {
     test_file_roundtrip(512);
     test_file_roundtrip(1500);
     test_file_roundtrip(8000);      // needs the indirect block
+    test_big_file();
     test_append_at_block_boundary();
     test_overwrite_and_seek();
     test_fork_shared_fd();
