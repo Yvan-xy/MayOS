@@ -507,6 +507,46 @@ static int check_args(int argc, char** argv) {
            !strcmp(argv[3], "world") && argv[4] == NULL ? 42 : 1;
 }
 
+/* fork shares pages copy-on-write: each side's writes, its own or the
+ * kernel's on its behalf (read() into a shared page), stay its own. */
+static int cow_value = 1;
+static char cow_buf[64];
+
+static void test_cow(void) {
+    char* heap = malloc(64);
+    strcpy(heap, "parent");
+    int pid = fork();
+    if (pid == 0) {
+        int saw_parent = cow_value == 1 && !strcmp(heap, "parent");
+        cow_value = 2;
+        strcpy(heap, "child");
+        int own = cow_value == 2 && !strcmp(heap, "child");
+        exit(saw_parent && own ? 0 : 1);
+    }
+    int status = -1;
+    CHECK("the child sees the parent's memory and writes its own",
+          pid > 0 && wait(&status) == pid && status == 0);
+    CHECK("the parent's memory is unchanged", cow_value == 1 && !strcmp(heap, "parent"));
+
+    pid = fork();
+    if (pid == 0) {
+        // by now the parent has read into cow_buf and changed cow_value
+        int i, untouched = cow_value == 1;
+        for (i = 0; i < (int)sizeof(cow_buf); i++) {
+            untouched = untouched && cow_buf[i] == 0;
+        }
+        exit(untouched ? 0 : 1);
+    }
+    int fd = open("/logo.txt", O_RDONLY);
+    int n = read(fd, cow_buf, 16);      // the kernel writes a shared page
+    close(fd);
+    cow_value = 3;
+    status = -1;
+    CHECK("the kernel's writes into a shared page stay the writer's",
+          n == 16 && pid > 0 && wait(&status) == pid && status == 0);
+    free(heap);
+}
+
 static void test_user_fault(void) {
     int pid = fork();
     if (pid == 0) {
@@ -634,6 +674,7 @@ static int report(void) {
 }
 
 static void process_tests(void) {
+    test_cow();
     test_fork_wait();
     test_nested_fork();
     test_fork_heap();

@@ -31,6 +31,7 @@ struct pool {
 };
 
 static struct pool kernel_pool, user_pool;
+static uint16_t* user_refs;     // per page of the user pool: how many mappings it has
 mem_block_desc k_block_descs[DESC_CNT]; // Memory descriptors
 
 /* Init the memory block descriptors. */
@@ -132,7 +133,8 @@ static void pool_free(paddr_t pa, uint32_t cnt) {
 
 /* Split boot_info's memory into the two pools: the kernel gets the first
  * half of the usable pages (by address), the user pool the rest. The
- * bitmaps themselves are carved from the first region with room. */
+ * bitmaps and the user pages' reference counts are carved from the first
+ * region with room. */
 void mem_init(void) {
     struct mem_region* r = boot_info.mem_regions;
     uint32_t n = boot_info.mem_region_count;
@@ -158,7 +160,9 @@ void mem_init(void) {
 
     uint32_t kbytes = DIV_ROUND_UP((split - start) / PG_SIZE, 8);
     uint32_t ubytes = DIV_ROUND_UP((end - split) / PG_SIZE, 8);
-    paddr_t bitmap_bytes = DIV_ROUND_UP(kbytes + ubytes, PG_SIZE) * PG_SIZE;
+    uint32_t refs_offset = DIV_ROUND_UP(kbytes + ubytes, sizeof(uint16_t)) * sizeof(uint16_t);
+    uint32_t refs_bytes = (end - split) / PG_SIZE * sizeof(uint16_t);
+    paddr_t bitmap_bytes = DIV_ROUND_UP(refs_offset + refs_bytes, PG_SIZE) * PG_SIZE;
     paddr_t bitmaps = 0;
     for (i = 0; i < n && r[i].len < bitmap_bytes; i++) {
     }
@@ -170,6 +174,8 @@ void mem_init(void) {
     uint8_t* bits = phys_to_virt(bitmaps);
     pool_init(&kernel_pool, start, split, bits);
     pool_init(&user_pool, split, end, bits + kbytes);
+    user_refs = (uint16_t*)(bits + refs_offset);
+    memset(user_refs, 0, refs_bytes);
     for (i = 0; i < n; i++) {
         pool_mark(&kernel_pool, r[i].base, r[i].base + r[i].len, 0);
         pool_mark(&user_pool, r[i].base, r[i].base + r[i].len, 0);
@@ -188,15 +194,43 @@ void mem_stats(uint32_t* kernel_free, uint32_t* user_free) {
 
 // ------------------------------------------------------------ frames --
 
+static uint16_t* refs_of(paddr_t pa) {
+    ASSERT(pa >= user_pool.base);
+    return &user_refs[(pa - user_pool.base) / PG_SIZE];
+}
+
 paddr_t alloc_frame(enum pool_flags pf) {
     paddr_t pa = pool_alloc(pf == PF_KERNEL ? &kernel_pool : &user_pool, 1, 1);
     if (pa != 0) {
         memset(phys_to_virt(pa), 0, PG_SIZE);
+        if (pf == PF_USER) {
+            *refs_of(pa) = 1;
+        }
     }
     return pa;
 }
 
+void frame_share(paddr_t pa) {
+    lock_acquire(&user_pool.lock);
+    ASSERT(*refs_of(pa) > 0 && *refs_of(pa) < 0xffff);
+    (*refs_of(pa))++;
+    lock_release(&user_pool.lock);
+}
+
+static uint16_t frame_refs(paddr_t pa) {
+    return *refs_of(pa);
+}
+
 void free_frame(paddr_t pa) {
+    if (pool_of(pa) == &user_pool) {
+        lock_acquire(&user_pool.lock);
+        ASSERT(*refs_of(pa) > 0);
+        uint16_t left = --*refs_of(pa);
+        lock_release(&user_pool.lock);
+        if (left > 0) {
+            return;     // still mapped elsewhere
+        }
+    }
     pool_free(pa, 1);
 }
 
@@ -333,7 +367,7 @@ bool user_page_add(struct task_struct* t, uintptr_t va) {
     if (pa == 0) {
         return false;
     }
-    if (!arch_map_user_page(t->pgdir, va, pa)) {
+    if (!arch_map_user_page(t->pgdir, va, pa, UPAGE_WRITE)) {
         free_frame(pa);
         return false;
     }
@@ -348,51 +382,69 @@ void user_page_remove(struct task_struct* t, uintptr_t va) {
 }
 
 bool user_page_present(struct task_struct* t, uintptr_t va) {
-    return t->pgdir != NULL && arch_user_page(t->pgdir, va) != 0;
+    return t->pgdir != NULL && arch_user_page(t->pgdir, va, NULL) != 0;
 }
 
-static bool release_page(uintptr_t va, paddr_t pa UNUSED, void* pgd) {
+static bool release_page(uintptr_t va, paddr_t pa UNUSED, unsigned flags UNUSED, void* pgd) {
     free_frame(arch_unmap_user_page(pgd, va));
     return true;
 }
 
-static bool release_page_but_stack(uintptr_t va, paddr_t pa, void* pgd) {
-    if (va < USER_STACK_BOTTOM || va >= USER_STACK_TOP) {
-        release_page(va, pa, pgd);
+/* exit and exec: every page, and the page tables (the top-level one goes
+ * when the task is reaped). */
+void user_pages_release(struct task_struct* t) {
+    arch_walk_user_pages(t->pgdir, release_page, t->pgdir);
+    arch_pgd_free_user(t->pgdir);
+}
+
+struct share_args {
+    pgd_t* from;
+    pgd_t* to;
+};
+
+static bool share_page(uintptr_t va, paddr_t pa, unsigned flags, void* arg) {
+    struct share_args* s = arg;
+    if (!arch_map_user_page(s->to, va, pa, UPAGE_COW)) {
+        return false;
+    }
+    frame_share(pa);
+    if (flags & UPAGE_WRITE) {     // from now on a write copies it
+        arch_set_user_page_flags(s->from, va, UPAGE_COW);
     }
     return true;
 }
 
-/* exec keeps the stack; exit keeps nothing and frees the page tables too
- * (the top-level one goes when the task is reaped). */
-void user_pages_release(struct task_struct* t, bool keep_stack) {
-    if (keep_stack) {
-        arch_walk_user_pages(t->pgdir, release_page_but_stack, t->pgdir);
-    } else {
-        arch_walk_user_pages(t->pgdir, release_page, t->pgdir);
-        arch_pgd_free_user(t->pgdir);
-    }
+/* fork: give `to` (with an empty user space) every page of `from`, shared
+ * copy-on-write; the first of them to write a page gets its own copy (see
+ * user_page_unshare). On failure the pages shared so far stay mapped in
+ * `to`. */
+bool user_pages_share(struct task_struct* from, struct task_struct* to) {
+    struct share_args s = {from->pgdir, to->pgdir};
+    return arch_walk_user_pages(from->pgdir, share_page, &s);
 }
 
-static bool copy_page(uintptr_t va, paddr_t pa, void* to_pgd) {
+/* Make t's copy-on-write page at va its own and writable: copy it, unless
+ * nobody else maps it any more. False if out of memory. */
+static bool user_page_unshare(struct task_struct* t, uintptr_t va) {
+    unsigned flags;
+    paddr_t pa = arch_user_page(t->pgdir, va, &flags);
+    if (pa == 0 || !(flags & UPAGE_COW)) {
+        return pa != 0 && (flags & UPAGE_WRITE);
+    }
+    if (frame_refs(pa) == 1) {
+        arch_set_user_page_flags(t->pgdir, va, UPAGE_WRITE);
+        return true;
+    }
     paddr_t copy = alloc_frame(PF_USER);
     if (copy == 0) {
         return false;
     }
     memcpy(phys_to_virt(copy), phys_to_virt(pa), PG_SIZE);
     arch_sync_icache(phys_to_virt(copy), PG_SIZE);     // it may hold code
-    if (!arch_map_user_page(to_pgd, va, copy)) {
-        free_frame(copy);
-        return false;
-    }
+    arch_unmap_user_page(t->pgdir, va);
+    arch_map_user_page(t->pgdir, va, copy, UPAGE_WRITE);   // the table is there: can't fail
+    free_frame(pa);
     return true;
-}
-
-/* Give `to` (with an empty user space) a copy of every page of `from`.
- * Both address spaces are reached through the direct map, so neither has
- * to be active. On failure the pages copied so far stay mapped in `to`. */
-bool user_pages_copy(struct task_struct* from, struct task_struct* to) {
-    return arch_walk_user_pages(from->pgdir, copy_page, to->pgdir);
 }
 
 // --------------------------------------------------------- user faults --
@@ -410,13 +462,17 @@ static bool user_page_reachable(struct task_struct* t, uintptr_t page) {
     return in_stack(page) && user_page_add(t, page);
 }
 
-bool user_page_fault(uintptr_t addr, bool write UNUSED) {
+bool user_page_fault(uintptr_t addr, bool write) {
     struct task_struct* cur = running_thread();
     if (cur->pgdir == NULL || addr >= USER_SPACE_END) {
         return false;
     }
     uintptr_t page = addr & ~(uintptr_t)(PG_SIZE - 1);
-    return !user_page_present(cur, page) && user_page_reachable(cur, page);
+    unsigned flags;
+    if (arch_user_page(cur->pgdir, page, &flags) == 0) {
+        return user_page_reachable(cur, page);      // the stack growing
+    }
+    return write && (flags & UPAGE_COW) && user_page_unshare(cur, page);
 }
 
 // ----------------------------------------------- syscall pointer checks --
@@ -437,6 +493,23 @@ bool user_range_ok(const void* ptr, size_t len) {
     uintptr_t page;
     for (page = start & ~(uintptr_t)(PG_SIZE - 1); page < end; page += PG_SIZE) {
         if (!user_page_reachable(cur, page)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/* A syscall may write [ptr, ptr + len): like user_range_ok, and none of
+ * it is shared copy-on-write any more, so the kernel's writes stay this
+ * process's. */
+bool user_range_writable(void* ptr, size_t len) {
+    if (!user_range_ok(ptr, len)) {
+        return false;
+    }
+    struct task_struct* cur = running_thread();
+    uintptr_t start = (uintptr_t)ptr, page;
+    for (page = start & ~(uintptr_t)(PG_SIZE - 1); page < start + len; page += PG_SIZE) {
+        if (!user_page_unshare(cur, page)) {
             return false;
         }
     }

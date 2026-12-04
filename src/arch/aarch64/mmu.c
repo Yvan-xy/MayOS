@@ -23,11 +23,14 @@
 #define ATTR_IDX(n)     ((uint64_t)(n) << 2)
 #define AP_KERNEL       (0UL << 6)      // EL1 read/write, EL0 nothing
 #define AP_USER         (1UL << 6)      // EL1 and EL0 read/write
+#define AP_USER_RO      (3UL << 6)      // EL1 and EL0 read only
+#define AP_MASK         (3UL << 6)
 #define SH_INNER        (3UL << 8)
 #define AF              (1UL << 10)     // accessed: else the first access faults
 #define NG              (1UL << 11)     // not global: per address space
 #define PXN             (1UL << 53)     // EL1 may not execute
 #define UXN             (1UL << 54)     // EL0 may not execute
+#define SW_COW          (1UL << 55)     // software use: a copy-on-write page
 #define ADDR_MASK       0x0000fffffffff000UL
 
 /* MAIR_EL1 attribute indices */
@@ -39,7 +42,7 @@
 #define KERNEL_DATA     (NORMAL | AP_KERNEL | PXN | UXN)
 #define KERNEL_CODE     (NORMAL | AP_KERNEL | UXN)
 #define DEVICE          (DESC_VALID | ATTR_IDX(MAIR_DEVICE) | AF | AP_KERNEL | PXN | UXN)
-#define USER_PAGE       (NORMAL | DESC_PAGE | AP_USER | NG | PXN)
+#define USER_PAGE       (NORMAL | DESC_PAGE | NG | PXN)     // plus AP_USER or AP_USER_RO
 
 #define BLOCK_SIZE      (2UL << 20)     // a level-2 block
 #define ENTRIES         512
@@ -262,7 +265,21 @@ void arch_pgd_destroy(pgd_t* pgd) {
     free_frame(virt_to_phys(pgd));
 }
 
-bool arch_map_user_page(pgd_t* pgd, uintptr_t va, paddr_t pa) {
+static uint64_t pte_bits(unsigned flags) {
+    return USER_PAGE | ((flags & UPAGE_WRITE) ? AP_USER : AP_USER_RO)
+           | ((flags & UPAGE_COW) ? SW_COW : 0);
+}
+
+static unsigned pte_flags(uint64_t pte) {
+    return ((pte & AP_MASK) == AP_USER ? UPAGE_WRITE : 0) | ((pte & SW_COW) ? UPAGE_COW : 0);
+}
+
+static void tlb_flush_page(uintptr_t va) {
+    __asm__ __volatile__ ("dsb ishst; tlbi vaae1is, %0; dsb ish; isb"
+                          : : "r" (va >> 12) : "memory");
+}
+
+bool arch_map_user_page(pgd_t* pgd, uintptr_t va, paddr_t pa, unsigned flags) {
     ASSERT(va < USER_SPACE_END && va % PG_SIZE == 0 && pa % PG_SIZE == 0);
     uint64_t* pte = walk((uint64_t*)pgd, va, 3, table_frame);
     if (pte == NULL) {
@@ -271,7 +288,7 @@ bool arch_map_user_page(pgd_t* pgd, uintptr_t va, paddr_t pa) {
     if (*pte & DESC_VALID) {
         PANIC("arch_map_user_page: already mapped");
     }
-    *pte = pa | USER_PAGE;
+    *pte = pa | pte_bits(flags);
     /* exec writes to the page right away: the table write must be seen
      * by the walker (dsb) before our next accesses are translated (isb). */
     __asm__ __volatile__ ("dsb ishst; isb" : : : "memory");
@@ -285,20 +302,29 @@ paddr_t arch_unmap_user_page(pgd_t* pgd, uintptr_t va) {
     }
     paddr_t pa = *pte & ADDR_MASK;
     *pte = 0;
-    __asm__ __volatile__ ("dsb ishst; tlbi vaae1is, %0; dsb ish; isb"
-                          : : "r" (va >> 12) : "memory");
+    tlb_flush_page(va);
     return pa;
 }
 
-paddr_t arch_user_page(pgd_t* pgd, uintptr_t va) {
+paddr_t arch_user_page(pgd_t* pgd, uintptr_t va, unsigned* flags) {
     if (va >= USER_SPACE_END) {
         return 0;
     }
     uint64_t* pte = walk((uint64_t*)pgd, va, 3, NULL);
-    if (pte == NULL || !(*pte & DESC_VALID) || !(*pte & AP_USER)) {
+    if (pte == NULL || !(*pte & DESC_VALID) || !(*pte & AP_USER)) {   // AP_USER: EL0 may read
         return 0;
     }
+    if (flags != NULL) {
+        *flags = pte_flags(*pte);
+    }
     return *pte & ADDR_MASK;
+}
+
+void arch_set_user_page_flags(pgd_t* pgd, uintptr_t va, unsigned flags) {
+    uint64_t* pte = walk((uint64_t*)pgd, va, 3, NULL);
+    ASSERT(pte != NULL && (*pte & DESC_VALID));
+    *pte = (*pte & ADDR_MASK) | pte_bits(flags);
+    tlb_flush_page(va);
 }
 
 static bool walk_level(uint64_t* table, int level, uintptr_t base, unsigned count,
@@ -311,7 +337,7 @@ static bool walk_level(uint64_t* table, int level, uintptr_t base, unsigned coun
         }
         uintptr_t va = base + ((uintptr_t)i << (39 - 9 * level));
         if (level == 3) {
-            if (!fn(va, e & ADDR_MASK, arg)) {
+            if (!fn(va, e & ADDR_MASK, pte_flags(e), arg)) {
                 return false;
             }
         } else if (e & DESC_TABLE) {

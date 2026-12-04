@@ -4,7 +4,8 @@
  * registers the program put the number and arguments in. Every syscall
  * takes three register-sized arguments, whatever it uses. Syscalls that
  * take pointers check that the pointers and strings lie in mapped user
- * memory of the calling process (never kernel memory), then call the sys_*
+ * memory of the calling process (never kernel memory), and that memory the
+ * kernel writes is no longer shared copy-on-write, then call the sys_*
  * implementation. The kernel itself calls sys_* directly with kernel
  * pointers (exec reading a file, starting /bin/init).
  */
@@ -63,7 +64,7 @@ static intptr_t do_exit(ARGS) {
 
 static intptr_t do_wait(ARGS) {
     int32_t* status = (int32_t*)a0;
-    if (status != NULL && !user_range_ok(status, sizeof(*status))) {
+    if (status != NULL && !user_range_writable(status, sizeof(*status))) {
         return -1;
     }
     return sys_wait(status);
@@ -82,7 +83,7 @@ static intptr_t do_ps(ARGS) {
 
 static intptr_t do_read(ARGS) {
     void* buf = (void*)a1;
-    if (!user_range_ok(buf, a2)) {
+    if (!user_range_writable(buf, a2)) {
         return -1;
     }
     return sys_read((int32_t)a0, buf, a2);
@@ -117,7 +118,7 @@ static intptr_t do_unlink(ARGS) {
 static intptr_t do_stat(ARGS) {
     const char* path = (const char*)a0;
     PSTAT buf = (PSTAT)a1;
-    if (!path_ok(path) || !user_range_ok(buf, sizeof(*buf))) {
+    if (!path_ok(path) || !user_range_writable(buf, sizeof(*buf))) {
         return -1;
     }
     return sys_stat(path, buf);
@@ -142,7 +143,7 @@ static intptr_t do_chdir(ARGS) {
 
 static intptr_t do_getcwd(ARGS) {
     char* buf = (char*)a0;
-    return user_range_ok(buf, a1) ? (intptr_t)sys_getcwd(buf, a1) : 0;
+    return user_range_writable(buf, a1) ? (intptr_t)sys_getcwd(buf, a1) : 0;
 }
 
 /* Directory handles are kernel pointers, opaque to the program; fs.c checks
@@ -158,7 +159,7 @@ static intptr_t do_closedir(ARGS) {
 
 static intptr_t do_readdir(ARGS) {
     PDIR_ENTRY out = (PDIR_ENTRY)a1;
-    return user_range_ok(out, sizeof(*out)) ? sys_readdir((PDIR)a0, out) : -1;
+    return user_range_writable(out, sizeof(*out)) ? sys_readdir((PDIR)a0, out) : -1;
 }
 
 static intptr_t do_rewinddir(ARGS) {

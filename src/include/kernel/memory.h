@@ -39,8 +39,11 @@ void mem_init(void);                // from boot_info's memory regions
 void mem_stats(uint32_t* kernel_free_pages, uint32_t* user_free_pages);
 void block_desc_init(mem_block_desc* desc_array);
 
-/* Physical pages ("frames"), zeroed. 0 if the pool is empty. */
+/* Physical pages ("frames"), zeroed. 0 if the pool is empty. A user frame
+ * counts its mappings: alloc_frame makes one, frame_share adds one, and
+ * free_frame drops one, freeing the frame with the last. */
 paddr_t alloc_frame(enum pool_flags pf);
+void frame_share(paddr_t pa);
 void free_frame(paddr_t pa);
 
 /* Physically contiguous kernel pages, zeroed, at their direct-map address.
@@ -58,8 +61,8 @@ void kfree(void* ptr);
 bool user_page_add(struct task_struct* t, uintptr_t va);      // map a new zeroed page; false if no memory
 void user_page_remove(struct task_struct* t, uintptr_t va);   // unmap and free, if mapped
 bool user_page_present(struct task_struct* t, uintptr_t va);
-void user_pages_release(struct task_struct* t, bool keep_stack);    // exec keeps the stack, exit doesn't
-bool user_pages_copy(struct task_struct* from, struct task_struct* to);     // false if out of memory
+void user_pages_release(struct task_struct* t);     // all of them, and the page tables
+bool user_pages_share(struct task_struct* from, struct task_struct* to);   // fork: copy-on-write; false if out of memory
 
 uintptr_t sys_brk(uintptr_t new_brk);
 
@@ -68,8 +71,11 @@ uintptr_t sys_brk(uintptr_t new_brk);
  * if it touched memory it doesn't have. Call it with interrupts on. */
 bool user_page_fault(uintptr_t addr, bool write);
 
-/* Checks for pointers that syscalls get from user programs. */
+/* Checks for pointers that syscalls get from user programs: memory the
+ * kernel will read, and memory it will write (copy-on-write pages in it
+ * get copied first). */
 bool user_range_ok(const void* ptr, size_t len);
+bool user_range_writable(void* ptr, size_t len);
 bool user_str_ok(const char* str, size_t max_len);
 
 #endif

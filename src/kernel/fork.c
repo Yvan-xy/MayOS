@@ -59,8 +59,8 @@ static int32_t copy_process(struct task_struct* child_thread,
     child_thread->pgdir = pgdir;
 
     // 3. copy user memory
-    if ( !user_pages_copy( parent_thread, child_thread ) ) {
-        user_pages_release( child_thread, false );
+    if ( !user_pages_share( parent_thread, child_thread ) ) {
+        user_pages_release( child_thread );
         arch_pgd_destroy( pgdir );
         release_pid( child_thread->pid );
         return -1;

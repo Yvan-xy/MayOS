@@ -118,7 +118,7 @@ static intptr_t load(const char* pathname) {
     /* Point of no return: replace the image. */
     struct task_struct* cur = running_thread();
     ret = LOAD_BROKEN;
-    user_pages_release(cur, true);
+    user_pages_release(cur);   // the stack too: it may be shared since a fork
 
     /* The old heap went with the old image. The new one starts, empty, on
      * the first page after the last segment (see sys_brk). */

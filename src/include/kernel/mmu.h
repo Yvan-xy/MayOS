@@ -45,15 +45,23 @@ pgd_t* arch_pgd_create(void);               // empty user space; NULL if out of 
 void   arch_pgd_free_user(pgd_t* pgd);      // free the user page tables (not the pages they map)
 void   arch_pgd_destroy(pgd_t* pgd);        // free_user + the top-level table
 
-/* User mappings (read, write, execute for the program). Page tables come
- * from the kernel pool; the frames are the caller's. */
-bool    arch_map_user_page(pgd_t* pgd, uintptr_t va, paddr_t pa);   // false: no memory for a page table
+/* User mappings. The program may always read and execute its pages, and
+ * write the UPAGE_WRITE ones. A UPAGE_COW page is a copy-on-write one:
+ * read-only, and shared since a fork; writing to it faults, and the fault
+ * gives the writer its own copy (kernel/memory.c). Page tables come from
+ * the kernel pool; the frames are the caller's. */
+#define UPAGE_WRITE 0x1
+#define UPAGE_COW   0x2
+
+bool    arch_map_user_page(pgd_t* pgd, uintptr_t va, paddr_t pa, unsigned flags);   // false: no memory for a page table
 paddr_t arch_unmap_user_page(pgd_t* pgd, uintptr_t va);   // the frame that was mapped, 0 if none
-paddr_t arch_user_page(pgd_t* pgd, uintptr_t va);         // the frame mapped at va, 0 if none
+paddr_t arch_user_page(pgd_t* pgd, uintptr_t va, unsigned* flags);   // the frame at va, 0 if none; flags may be NULL
+void    arch_set_user_page_flags(pgd_t* pgd, uintptr_t va, unsigned flags);     // of a mapped page
 
 /* Call fn for every mapped user page, in address order, until it returns
- * false; fn may unmap the page it is given. Returns false if fn did. */
-typedef bool user_page_fn(uintptr_t va, paddr_t pa, void* arg);
+ * false; fn may unmap the page it is given or change its flags. Returns
+ * false if fn did. */
+typedef bool user_page_fn(uintptr_t va, paddr_t pa, unsigned flags, void* arg);
 bool arch_walk_user_pages(pgd_t* pgd, user_page_fn* fn, void* arg);
 
 /* Switch to next's address space (the kernel's if it has none) and do
