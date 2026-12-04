@@ -12,6 +12,7 @@
 int vsnprintf(char* buf, size_t size, const char* fmt, va_list args);
 int snprintf(char* buf, size_t size, const char* fmt, ...);
 uint32_t printf(const char* fmt, ...);
+int32_t dprintf(int32_t fd, const char* fmt, ...);     // to fd, e.g. 2 (stderr) for errors
 void putchar(char ch);
 
 #endif

@@ -24,7 +24,7 @@ static bool elf_header_ok(const Elf_Ehdr* h) {
            && h->e_phentsize == sizeof(Elf_Phdr);
 }
 
-/* A loadable segment must fit in user space below the stack page. */
+/* A loadable segment must fit in user space below the heap's limit. */
 static bool segment_ok(const Elf_Phdr* ph) {
     uintptr_t end = ph->p_vaddr + ph->p_memsz;
     if (ph->p_vaddr >= USER_SPACE_END || ph->p_memsz >= USER_SPACE_END) {
@@ -33,7 +33,7 @@ static bool segment_ok(const Elf_Phdr* ph) {
     return ph->p_filesz <= ph->p_memsz
            && ph->p_vaddr >= USER_VADDR_START
            && end >= ph->p_vaddr                    // no overflow
-           && end <= USER_STACK_BOTTOM;
+           && end <= USER_HEAP_LIMIT;      // below the stack's growth zone and its guard
 }
 
 /* Map [p_vaddr, p_vaddr + p_memsz) and fill it: p_filesz bytes from the

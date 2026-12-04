@@ -521,9 +521,17 @@ int32_t sys_write( int32_t fd, const void* buf, uint32_t count ) {
 }
 
 /* From the console: waits for one character, then takes what else has
- * been typed, up to count. Ctrl-D first is the end of the input (0). */
+ * been typed, up to count. Ctrl-D is the end of the input: a read that
+ * meets it first gives 0; one that meets it later stops there, and the
+ * next read gives 0. */
+static bool console_eof_pending;
+
 static int32_t console_read( char* buf, uint32_t count ) {
     if ( count == 0 ) {
+        return 0;
+    }
+    if ( console_eof_pending ) {
+        console_eof_pending = false;
         return 0;
     }
     char c = tty_getchar();
@@ -533,6 +541,10 @@ static int32_t console_read( char* buf, uint32_t count ) {
     uint32_t n = 0;
     buf[ n++ ] = c;
     while ( n < count && tty_poll( &c ) ) {
+        if ( c == TTY_CTRL( 'd' ) ) {
+            console_eof_pending = true;
+            break;
+        }
         buf[ n++ ] = c;
     }
     return n;

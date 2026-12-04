@@ -29,7 +29,7 @@ int main(int argc, char* argv[]) {
         if (argv[i][0] != '/') {    // the kernel takes absolute paths only
             getcwd(path, sizeof(path));
             if (strlen(path) + 1 + strlen(argv[i]) >= sizeof(path)) {
-                printf("cat: %s: path too long\n", argv[i]);
+                dprintf(2, "cat: %s: path too long\n", argv[i]);
                 status = -1;
                 continue;
             }
@@ -40,13 +40,13 @@ int main(int argc, char* argv[]) {
         } else if (strlen(argv[i]) < sizeof(path)) {
             strcpy(path, argv[i]);
         } else {
-            printf("cat: %s: path too long\n", argv[i]);
+            dprintf(2, "cat: %s: path too long\n", argv[i]);
             status = -1;
             continue;
         }
         int32_t fd = open(path, O_RDONLY);
         if (fd == -1) {
-            printf("cat: cannot open %s\n", argv[i]);
+            dprintf(2, "cat: cannot open %s\n", argv[i]);
             status = -1;
             continue;
         }

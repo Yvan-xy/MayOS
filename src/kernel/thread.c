@@ -330,72 +330,75 @@ void thread_yield(void) {
 }
 
 #define PS_COLUMN 16
+#define PS_LINE   (4 * (PS_COLUMN - 1) + TASK_NAME_LEN + 1)   // the columns, the name, '\n'
 
-// print str left-aligned in a PS_COLUMN-wide column
-static void pad_print_str(const char* str) {
-    char buf[PS_COLUMN];
+// str left-aligned in a column PS_COLUMN - 1 wide, at out
+static char* ps_column(char* out, const char* str) {
     int len = strlen(str);
     if (len > PS_COLUMN - 1) {
         len = PS_COLUMN - 1;
     }
-    memset(buf, ' ', PS_COLUMN);
-    memcpy(buf, str, len);
-    sys_write(FD_STDOUT, buf, PS_COLUMN - 1);
+    memset(out, ' ', PS_COLUMN - 1);
+    memcpy(out, str, len);
+    return out + PS_COLUMN - 1;
 }
 
-static void pad_print_int(int32_t value) {
-    char buf[PS_COLUMN];
-    snprintf(buf, sizeof(buf), "%d", value);
-    pad_print_str(buf);
+static char* ps_int_column(char* out, int32_t value) {
+    char num[PS_COLUMN];
+    snprintf(num, sizeof(num), "%d", value);
+    return ps_column(out, num);
 }
 
-// print thread info in list_traversal
-static bool elem2thread_info( list_elem* pelem, intptr_t arg UNUSED ) {
-    struct task_struct* pthread = elem2entry(struct task_struct, all_list_tag, pelem);
+static const char* const task_states[] = {
+    [TASK_RUNNING] = "RUNNING", [TASK_READY] = "READY", [TASK_BLOCKED] = "BLOCKED",
+    [TASK_WAITING] = "WAITING", [TASK_HANGING] = "HANGING", [TASK_DIED] = "DIED",
+};
 
-    pad_print_int( pthread->pid );
+struct ps_buf {
+    char* end;          // where the next line goes
+    uint32_t room;      // lines that still fit
+};
 
-    if ( pthread->parent_pid == -1 ) {
-        pad_print_str( "NULL" );
-    } else {
-        pad_print_int( pthread->parent_pid );
+// one thread's line, in list_traversal (interrupts off)
+static bool ps_line(list_elem* pelem, intptr_t arg) {
+    struct ps_buf* pb = (struct ps_buf*)arg;
+    if (pb->room == 0) {
+        return true;    // stop: born after we counted
     }
-
-    switch ( pthread->status ) {
-    case TASK_RUNNING:
-        pad_print_str( "RUNNING" );
-        break;
-    case TASK_READY:
-        pad_print_str( "READY" );
-        break;
-    case TASK_BLOCKED:
-        pad_print_str( "BLOCKED" );
-        break;
-    case TASK_WAITING:
-        pad_print_str( "WAITING" );
-        break;
-    case TASK_HANGING:
-        pad_print_str( "HANGING" );
-        break;
-    case TASK_DIED:
-        pad_print_str( "DIED" );
-        break;
-    }
-    pad_print_int( pthread->elapsed_ticks );
-
-    // name (< TASK_NAME_LEN chars) + '\n' + NUL
-    char out_name[ TASK_NAME_LEN + 1 ];
-    ASSERT( strlen( pthread->name ) < TASK_NAME_LEN );
-    strcpy( out_name, pthread->name );
-    strcat( out_name, "\n" );
-    sys_write( FD_STDOUT, out_name, strlen( out_name ) );
-    return false;  // continue traversal
+    struct task_struct* t = elem2entry(struct task_struct, all_list_tag, pelem);
+    char* out = pb->end;
+    out = ps_int_column(out, t->pid);
+    out = t->parent_pid == -1 ? ps_column(out, "NULL") : ps_int_column(out, t->parent_pid);
+    out = ps_column(out, task_states[t->status]);
+    out = ps_int_column(out, t->elapsed_ticks);
+    ASSERT(strlen(t->name) < TASK_NAME_LEN);
+    strcpy(out, t->name);
+    out += strlen(t->name);
+    *out++ = '\n';
+    pb->end = out;
+    pb->room--;
+    return false;
 }
 
+/* Print the task list. The lines are made with interrupts off, so no task
+ * can exit and be freed while we read it, then written out: writing may
+ * wait (a pipe, a file), and others run meanwhile. */
+void sys_ps(void) {
+    static const char title[] =
+        "PID            PPID           STAT           TICKS          COMMAND\n";
+    INTR_STATUS old_status = close_intr();
+    uint32_t tasks = list_len(&thread_all_list) + 4;    // and a few born meanwhile
+    set_intr_status(old_status);
 
-// print task list
-void sys_ps( void ) {
-    char* ps_title = "PID            PPID           STAT           TICKS          COMMAND\n";
-    sys_write( FD_STDOUT, ps_title, strlen( ps_title ) );
-    list_traversal( &thread_all_list, elem2thread_info, 0 );
+    char* buf = kmalloc(sizeof(title) + tasks * PS_LINE);
+    if (buf == NULL) {
+        return;
+    }
+    strcpy(buf, title);
+    struct ps_buf pb = {buf + strlen(title), tasks};
+    old_status = close_intr();
+    list_traversal(&thread_all_list, ps_line, (intptr_t)&pb);
+    set_intr_status(old_status);
+    sys_write(FD_STDOUT, buf, pb.end - buf);
+    kfree(buf);
 }

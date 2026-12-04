@@ -15,6 +15,7 @@ enum file_kind {
     FILE_INODE,     // a file in the filesystem
     FILE_CONSOLE,   // the console: reads from dev/tty, writes to the screen
     FILE_PIPE,      // one end of a pipe (fd_flag O_RDONLY or O_WRONLY)
+    FILE_RESERVED,  // taken by an open that hasn't filled it in yet
 };
 
 typedef struct _FILE {

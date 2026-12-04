@@ -21,6 +21,7 @@
 #include <kernel/memory.h>
 #include <kernel/boot_info.h>
 #include <kernel/interrupt.h>
+#include <kernel/exit.h>
 
 struct pool {
     bitmap pool_bitmap;         // one bit per page, from base
@@ -414,11 +415,23 @@ static bool share_page(uintptr_t va, paddr_t pa, unsigned flags, void* arg) {
     return true;
 }
 
+static bool count_page(uintptr_t va UNUSED, paddr_t pa UNUSED, unsigned flags UNUSED, void* n) {
+    (*(uint32_t*)n)++;
+    return true;
+}
+
 /* fork: give `to` (with an empty user space) every page of `from`, shared
  * copy-on-write; the first of them to write a page gets its own copy (see
- * user_page_unshare). On failure the pages shared so far stay mapped in
- * `to`. */
+ * user_page_unshare). Like a fork that copies, it fails if the user pool
+ * couldn't hold a copy of `from`: a write could otherwise find no memory
+ * (and kill the writer) right after. On failure the pages shared so far
+ * stay mapped in `to`. */
 bool user_pages_share(struct task_struct* from, struct task_struct* to) {
+    uint32_t pages = 0;
+    arch_walk_user_pages(from->pgdir, count_page, &pages);
+    if (pages > user_pool.free_pages) {
+        return false;
+    }
     struct share_args s = {from->pgdir, to->pgdir};
     return arch_walk_user_pages(from->pgdir, share_page, &s);
 }
@@ -462,17 +475,47 @@ static bool user_page_reachable(struct task_struct* t, uintptr_t page) {
     return in_stack(page) && user_page_add(t, page);
 }
 
-bool user_page_fault(uintptr_t addr, bool write) {
-    struct task_struct* cur = running_thread();
+enum fault_result { FAULT_HANDLED, FAULT_BAD_ACCESS, FAULT_NO_MEMORY };
+
+static enum fault_result fault_result(struct task_struct* cur, uintptr_t addr, bool write) {
     if (cur->pgdir == NULL || addr >= USER_SPACE_END) {
-        return false;
+        return FAULT_BAD_ACCESS;
     }
     uintptr_t page = addr & ~(uintptr_t)(PG_SIZE - 1);
     unsigned flags;
-    if (arch_user_page(cur->pgdir, page, &flags) == 0) {
-        return user_page_reachable(cur, page);      // the stack growing
+    if (arch_user_page(cur->pgdir, page, &flags) == 0) {     // the stack growing?
+        if (!in_stack(page)) {
+            return FAULT_BAD_ACCESS;
+        }
+        return user_page_add(cur, page) ? FAULT_HANDLED : FAULT_NO_MEMORY;
     }
-    return write && (flags & UPAGE_COW) && user_page_unshare(cur, page);
+    if (!write || !(flags & UPAGE_COW)) {
+        return FAULT_BAD_ACCESS;
+    }
+    return user_page_unshare(cur, page) ? FAULT_HANDLED : FAULT_NO_MEMORY;
+}
+
+#define INIT_PID 1
+
+bool user_page_fault(uintptr_t addr, bool write) {
+    struct task_struct* cur = running_thread();
+    switch (fault_result(cur, addr, write)) {
+    case FAULT_HANDLED:
+        return true;
+    case FAULT_NO_MEMORY:
+        /* A page the program is entitled to, but no memory for it (a
+         * copy-on-write page needs its copy now, not at fork). init can't
+         * die: it waits for memory instead. */
+        if (cur->pid == INIT_PID) {
+            thread_yield();
+            return true;
+        }
+        printk("\n[kernel] %s (pid %d) killed: out of memory at %p\n",
+               cur->name, cur->pid, (void*)addr);
+        sys_exit(-1);
+    default:
+        return false;
+    }
 }
 
 // ----------------------------------------------- syscall pointer checks --

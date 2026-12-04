@@ -650,6 +650,63 @@ static void test_pipes(void) {
     CHECK("dup2 sends stdout to a file", status == 0 && n == 12 && !strcmp(buf, "to the file\n"));
 }
 
+/* A shell whose input runs out (a pipe here) runs what it got and exits,
+ * instead of reading "nothing" forever. Its output goes to a file, so its
+ * prompts stay out of the console. */
+static void test_shell_eof(void) {
+    int32_t fds[2];
+    if (pipe(fds) != 0) {
+        CHECK("pipe for the shell", 0);
+        return;
+    }
+    write(fds[1], "pwd\npwd", 7);     // the last line has no newline
+    close(fds[1]);
+    int pid = fork();
+    if (pid == 0) {
+        dup2(fds[0], 0);
+        close(fds[0]);
+        int32_t fd = open("/st_sh", O_CREAT | O_WRONLY);
+        dup2(fd, 1);
+        close(fd);
+        const char* argv[] = {"/bin/sh", NULL};
+        execv("/bin/sh", argv);
+        exit(1);
+    }
+    close(fds[0]);
+    int status = -1;
+    CHECK("sh exits at the end of its input", pid > 0 && wait(&status) == pid && status == 0);
+    char out[512];
+    memset(out, 0, sizeof(out));
+    int32_t fd = open("/st_sh", O_RDONLY);
+    int n = fd >= 0 ? read(fd, out, sizeof(out) - 1) : -1;
+    close(fd);
+    unlink("/st_sh");
+    int lines = 0, i;
+    for (i = 0; i + 2 < n; i++) {
+        lines += out[i] == '\n' && out[i + 1] == '/' && out[i + 2] == '\n';   // pwd's "/"
+    }
+    CHECK("... after running both lines", lines == 2);
+}
+
+/* With every free page taken, fork fails, like a fork that copied would:
+ * it mustn't succeed and leave the first write after it without memory. */
+static void test_fork_without_memory(void) {
+    char* start = sbrk(0);
+    while (sbrk(64 * 1024) != (void*)-1) {
+    }
+    while (sbrk(4096) != (void*)-1) {
+    }
+    int pid = fork();
+    if (pid == 0) {
+        exit(0);
+    }
+    CHECK("fork fails with no memory left", pid == -1);
+    if (pid > 0) {
+        wait(NULL);
+    }
+    CHECK("and the memory comes back", brk(start) == 0);
+}
+
 static void test_user_fault(void) {
     int pid = fork();
     if (pid == 0) {
@@ -779,6 +836,8 @@ static int report(void) {
 static void process_tests(void) {
     test_cow();
     test_pipes();
+    test_shell_eof();
+    test_fork_without_memory();
     test_fork_wait();
     test_nested_fork();
     test_fork_heap();

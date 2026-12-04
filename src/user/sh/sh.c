@@ -89,21 +89,28 @@ static void print_prompt(void) {
 #define CTRL(c) ((c) & 0x1f)     // the ASCII code of Ctrl-c
 
 /* Read one line into buf (at most count - 1 chars, NUL-terminated).
- * Ctrl-L redraws, Ctrl-U clears the line, Ctrl-C drops it. */
-static void readline(char* buf, int32_t count) {
+ * Ctrl-L redraws, Ctrl-U clears the line, Ctrl-C drops it. Returns false
+ * at the end of the input: stdin is a file or pipe that ran out, or
+ * Ctrl-D was typed on an empty line. */
+static bool readline(char* buf, int32_t count) {
     ASSERT(buf != NULL && count > 0);
     char* pos = buf;
     int32_t n;
     while ((n = read(FD_STDIN, pos, 1)) != -1) {
-        if (n == 0) {   // Ctrl-D: the shell doesn't end on it
-            continue;
+        if (n == 0) {   // the end: a last line without its newline still runs
+            *pos = 0;
+            if (pos == buf) {
+                return false;
+            }
+            putchar('\n');
+            return true;
         }
         switch ((uint8_t)*pos) {
         case '\n':
         case '\r':
             *pos = 0;
             putchar('\n');
-            return;
+            return true;
         case '\b':
             if (pos > buf) {    // nothing to erase at the start of the line
                 --pos;
@@ -127,7 +134,7 @@ static void readline(char* buf, int32_t count) {
         case CTRL('c'):
             printf("^C\n");
             buf[0] = 0;
-            return;
+            return true;
         default:
             if (pos - buf >= count - 1) {   // full: keep room for the NUL
                 break;
@@ -137,6 +144,7 @@ static void readline(char* buf, int32_t count) {
         }
     }
     *pos = 0;
+    return pos > buf;   // read failed: stdin is gone
 }
 
 #define MAX_TOKENS  32
@@ -199,17 +207,17 @@ static int32_t parse_pipeline(int32_t n) {
         struct stage* st = &stages[ns];
         if (!strcmp(t, "|")) {
             if (st->argc == 0) {
-                printf("sh: syntax error: a | needs a command on each side\n");
+                dprintf(2, "sh: syntax error: a | needs a command on each side\n");
                 return -1;
             }
             if (++ns == MAX_STAGES) {
-                printf("sh: more than %d commands in a pipeline\n", MAX_STAGES);
+                dprintf(2, "sh: more than %d commands in a pipeline\n", MAX_STAGES);
                 return -1;
             }
             memset(&stages[ns], 0, sizeof(stages[ns]));
         } else if (is_operator(t)) {
             if (i + 1 == n || is_operator(tokens[i + 1])) {
-                printf("sh: syntax error: %s needs a file name\n", t);
+                dprintf(2, "sh: syntax error: %s needs a file name\n", t);
                 return -1;
             }
             if (t[0] == '<') {
@@ -221,14 +229,14 @@ static int32_t parse_pipeline(int32_t n) {
         } else {
             // keep argv[MAX_ARG_NR - 1] for the NULL that ends argv (execv)
             if (st->argc >= MAX_ARG_NR - 1) {
-                printf("num of arguments exceed %d\n", MAX_ARG_NR - 1);
+                dprintf(2, "num of arguments exceed %d\n", MAX_ARG_NR - 1);
                 return -1;
             }
             st->argv[st->argc++] = t;
         }
     }
     if (stages[ns].argc == 0) {
-        printf("sh: syntax error: a command is missing\n");
+        dprintf(2, "sh: syntax error: a command is missing\n");
         return -1;
     }
     return ns + 1;
@@ -274,19 +282,19 @@ static void run_builtin(int32_t argc, char** argv) {
 static void exec_program(char** argv) {
     if (!find_program(argv[0], final_path)) {
         if (strchr(argv[0], '/') != NULL) {
-            printf("sh: cannot access %s: No such file or directory\n", argv[0]);
+            dprintf(2, "sh: cannot access %s: No such file or directory\n", argv[0]);
         } else {
-            printf("sh: %s: command not found\n", argv[0]);
+            dprintf(2, "sh: %s: command not found\n", argv[0]);
         }
         exit(-1);
     }
     argv[0] = final_path;
     if (!is_elf(final_path)) {
-        printf("sh: %s: is not a executable file\n", argv[0]);
+        dprintf(2, "sh: %s: is not a executable file\n", argv[0]);
         exit(-1);
     }
     execv(argv[0], (const char**)argv);
-    printf("sh: cannot execute %s\n", argv[0]);
+    dprintf(2, "sh: cannot execute %s\n", argv[0]);
     exit(-1);
 }
 
@@ -297,7 +305,7 @@ static bool redirect(struct stage* st) {
         make_clear_abs_path(st->in, path);
         int32_t fd = path[0] ? open(path, O_RDONLY) : -1;
         if (fd == -1) {
-            printf("sh: cannot open %s\n", st->in);
+            dprintf(2, "sh: cannot open %s\n", st->in);
             return false;
         }
         dup2(fd, 0);
@@ -308,7 +316,7 @@ static bool redirect(struct stage* st) {
         STAT info;
         bool exists = path[0] && stat(path, &info) == 0;
         if (exists && info.st_filetype != FT_REGULAR) {
-            printf("sh: %s is not a file\n", st->out);
+            dprintf(2, "sh: %s is not a file\n", st->out);
             return false;
         }
         if (exists && !st->append) {    // > starts the file afresh
@@ -317,7 +325,7 @@ static bool redirect(struct stage* st) {
         }
         int32_t fd = !path[0] ? -1 : exists ? open(path, O_WRONLY) : open(path, O_CREAT | O_WRONLY);
         if (fd == -1) {
-            printf("sh: cannot write %s\n", st->out);
+            dprintf(2, "sh: cannot write %s\n", st->out);
             return false;
         }
         if (exists) {
@@ -336,12 +344,12 @@ static void run_pipeline(int32_t n) {
     for (i = 0; i < n; i++) {
         int32_t fds[2] = {-1, -1};
         if (i < n - 1 && pipe(fds) == -1) {
-            printf("sh: pipe failed\n");
+            dprintf(2, "sh: pipe failed\n");
             break;
         }
         int32_t pid = fork();
         if (pid < 0) {
-            printf("sh: fork failed\n");
+            dprintf(2, "sh: fork failed\n");
             if (fds[0] != -1) {
                 close(fds[0]);
                 close(fds[1]);
@@ -384,7 +392,7 @@ static void run_pipeline(int32_t n) {
         int32_t status;
         int32_t child_pid = wait(&status);
         if (child_pid == -1) {
-            printf("sh: wait failed\n");
+            dprintf(2, "sh: wait failed\n");
             break;
         }
         printf("child_pid %d, status: %d\n", child_pid, status);
@@ -399,13 +407,15 @@ int main(void) {
         print_prompt();
         memset(cmd_line, 0, cmd_len);
         memset(final_path, 0, MAX_PATH_LEN);
-        readline(cmd_line, cmd_len);
+        if (!readline(cmd_line, cmd_len)) {
+            exit(0);    // init starts a new shell if this was the console's
+        }
         if (cmd_line[0] == 0) {
             continue;
         }
         int32_t ntokens = tokenize(cmd_line);
         if (ntokens == -1) {
-            printf("sh: more than %d words\n", MAX_TOKENS);
+            dprintf(2, "sh: more than %d words\n", MAX_TOKENS);
             continue;
         }
         if (ntokens == 0) {    // only spaces

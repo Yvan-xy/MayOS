@@ -43,6 +43,7 @@ INDIRECT = 12              # i_sectors[12]: a block of PTRS_PER_BLOCK data block
 DOUBLE = 13                # i_sectors[13]: a block of PTRS_PER_BLOCK INDIRECT-like blocks
 PTRS_PER_BLOCK = SECTOR // 4
 MAX_BLOCKS = DIRECT + PTRS_PER_BLOCK + PTRS_PER_BLOCK * PTRS_PER_BLOCK
+DIR_MAX_BLOCKS = DIRECT + PTRS_PER_BLOCK   # directories never use the double-indirect block
 ENTRIES_PER_BLOCK = SECTOR // DIRENT_SIZE
 
 assert struct.calcsize(INODE_FMT) == INODE_SIZE
@@ -314,7 +315,7 @@ class Fs:
     def add_entry(self, dir_inode, name, ino, ftype):
         entry = struct.pack(DIRENT_FMT, name.encode("latin-1"), ino, ftype)
         blocks = self.block_list(dir_inode)
-        for bidx in range(MAX_BLOCKS):
+        for bidx in range(DIR_MAX_BLOCKS):
             lba = blocks[bidx]
             if not lba:
                 lba = self.alloc_block()

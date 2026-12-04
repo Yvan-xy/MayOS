@@ -6,6 +6,7 @@
 #include <kernel/memory.h>
 #include <kernel/thread.h>
 #include <lib/list.h>
+#include <lib/sync.h>
 #include <stdint.h>
 
 /* i_sectors: 12 direct blocks, then a single-indirect block (128 more
@@ -43,6 +44,10 @@ typedef struct _inode {
     bool write_deny;         // a file is open for writing (one writer at a time)
 
     uint32_t i_sectors[INODE_SECTORS];     // as in disk_inode
+
+    /* Held by file_read and file_write: processes sharing an open file
+     * (fork, dup2) don't go through its blocks at the same time. */
+    lock rw_lock;
 
     list_elem inode_tag;    // to support inode cache
 } inode, INODE, *PINODE;

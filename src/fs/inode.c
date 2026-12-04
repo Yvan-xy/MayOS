@@ -57,11 +57,25 @@ PINODE inode_open( PPARTITION part, uint32_t inode_no ) {
     inode_found->i_number = table[ slot ].i_number;
     inode_found->i_size = table[ slot ].i_size;
     memcpy( inode_found->i_sectors, table[ slot ].i_sectors, sizeof( inode_found->i_sectors ) );
+    lock_init( &inode_found->rw_lock );
     kfree( table );
 
+    /* Someone may have opened it while we read the disk: there must be one
+     * copy in memory, or write_deny and the block lists split in two. */
+    INTR_STATUS old_status = close_intr();
+    for ( elem = part->open_inodes.head.next; elem != &part->open_inodes.tail; elem = elem->next ) {
+        PINODE other = elem2entry( INODE, inode_tag, elem );
+        if ( other->i_number == inode_no ) {
+            other->i_open_cnts++;
+            set_intr_status( old_status );
+            kfree( inode_found );
+            return other;
+        }
+    }
     // according to the Locality_of_reference, we add this inode to the front of the open_cnts lists
     list_push( &part->open_inodes, &inode_found->inode_tag );
     inode_found->i_open_cnts = 1;
+    set_intr_status( old_status );
     return inode_found;
 }
 
@@ -153,4 +167,5 @@ void inode_init( uint32_t inode_no, PINODE new_inode ) {
     new_inode->write_deny = false;
 
     memset( new_inode->i_sectors, 0, sizeof( new_inode->i_sectors ) );
+    lock_init( &new_inode->rw_lock );
 }

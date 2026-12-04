@@ -67,8 +67,10 @@ bool user_pages_share(struct task_struct* from, struct task_struct* to);   // fo
 uintptr_t sys_brk(uintptr_t new_brk);
 
 /* A page fault in user mode at addr (a write if write): true if it's
- * handled and the program can carry on, e.g. its stack grew a page; false
- * if it touched memory it doesn't have. Call it with interrupts on. */
+ * handled and the program can carry on, e.g. its stack grew a page or got
+ * its own copy of a copy-on-write page; false if it touched memory it
+ * doesn't have. With no memory left for the page, the program is killed
+ * here (init waits instead). Call it with interrupts on. */
 bool user_page_fault(uintptr_t addr, bool write);
 
 /* Checks for pointers that syscalls get from user programs: memory the

@@ -10,16 +10,21 @@
 // file_table
 FILE file_table[ MAX_FILE_OPEN ];
 
-// get free slot index in global file_table
+// take a free slot in the global file_table (FILE_RESERVED until the
+// caller fills it in or frees it): an open may wait for the disk before it
+// does, and nobody else may take the slot meanwhile.
 // return -1 if fail
 int32_t get_free_slot_in_global( void ) {
     uint32_t fd_idx = CONSOLE_FILE + 1;
+    INTR_STATUS old_status = close_intr();
     while ( fd_idx < MAX_FILE_OPEN ) {
         if ( file_table[ fd_idx ].fd_kind == FILE_FREE ) {
+            file_table[ fd_idx ].fd_kind = FILE_RESERVED;
             break;
         }
         fd_idx++;
     }
+    set_intr_status( old_status );
     if ( fd_idx == MAX_FILE_OPEN ) {
         printk( "exceed max open files\n" );
         return -1;
@@ -199,6 +204,7 @@ int32_t file_open( uint32_t inode_no, uint8_t flag ) {
         set_intr_status( old_status );
         if ( busy ) {
             inode_close( inode );
+            file_table[ fd_idx ].fd_kind = FILE_FREE;
             printk( "File cannot be write now, try again later\n" );
             return -1;
         }
@@ -299,8 +305,10 @@ static bool index_load( uint32_t* where, struct index_cache* owner, bool create,
         }
         cache_flush( c );
         memset( c->entries, 0, sizeof( c->entries ) );
+        // on disk too, before anything points at it
+        block_write( cur_part->my_disk, lba, c->entries, 1 );
         c->lba = lba;
-        c->dirty = true;
+        c->dirty = false;
         *where = lba;
         if ( owner != NULL ) {
             owner->dirty = true;
@@ -390,6 +398,7 @@ int32_t file_write( PFILE file, const void* buf, uint32_t count ) {
         kfree( st );
         return -1;
     }
+    lock_acquire( &inode->rw_lock );
 
     const uint8_t* src = buf;
     uint32_t written = 0;
@@ -427,6 +436,7 @@ int32_t file_write( PFILE file, const void* buf, uint32_t count ) {
     }
     file->fd_pos = pos;
     inode_sync( cur_part, inode, io_buf );
+    lock_release( &inode->rw_lock );
 
     kfree( st );
     kfree( io_buf );
@@ -441,14 +451,6 @@ int32_t file_read( PFILE file, void* buf, uint32_t count ) {
     if ( count == 0 ) {
         return 0;
     }
-    if ( file->fd_pos >= inode->i_size ) {  // reach the file end
-        return 0;
-    }
-    uint32_t size = inode->i_size - file->fd_pos;
-    if ( size > count ) {
-        size = count;
-    }
-
     uint8_t* io_buf = kmalloc( BLOCK_SIZE );
     struct bmap_state* st = kmalloc( sizeof( *st ) );
     if ( io_buf == NULL || st == NULL ) {
@@ -456,6 +458,11 @@ int32_t file_read( PFILE file, void* buf, uint32_t count ) {
         kfree( io_buf );
         kfree( st );
         return -1;
+    }
+    lock_acquire( &inode->rw_lock );
+    uint32_t size = file->fd_pos < inode->i_size ? inode->i_size - file->fd_pos : 0;
+    if ( size > count ) {
+        size = count;
     }
 
     uint8_t* dst = buf;
@@ -481,6 +488,7 @@ int32_t file_read( PFILE file, void* buf, uint32_t count ) {
         done += chunk;
     }
 
+    lock_release( &inode->rw_lock );
     kfree( st );
     kfree( io_buf );
     return done;
