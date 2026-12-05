@@ -1,0 +1,64 @@
+# Build MayOS and run `make test` for every architecture, in the same
+# Docker image scripts/dev.sh uses (./Dockerfile). The jobs run in parallel;
+# together they are `make test-all`, plus the aarch64 kernel entered at EL2.
+name: test
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to the same branch replaces a run still going.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: x86
+            id: x86
+            make: ARCH=x86 test
+          - name: aarch64
+            id: aarch64
+            make: ARCH=aarch64 test
+          - name: aarch64 at EL2
+            id: aarch64-el2
+            make: ARCH=aarch64 test QEMU_MACHINE=virt,virtualization=on QEMU_CPU=max
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      # Layers are cached between runs, so this is quick unless the
+      # Dockerfile changed.
+      - name: Build the development image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64
+          tags: mayos-dev
+          load: true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: make ${{ matrix.make }}
+        run: docker run --rm -v "$PWD":/mayos -w /mayos mayos-dev make ${{ matrix.make }}
+
+      # The full console transcript of the test boot, to see what went wrong.
+      - name: Keep the console log
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: console-${{ matrix.id }}
+          path: build/*/test/console.log
+          if-no-files-found: ignore
