@@ -37,6 +37,9 @@ struct task_struct {
 
     uint32_t elapsed_ticks;   // Elapsed times
 
+    bool sleeping;            // in sys_msleep, until timer_ticks reaches wake_tick
+    uint32_t wake_tick;
+
     int32_t fd_table[MAX_FILES_OPEN_PER_PROC];  // File descriptor array
 
     list_elem general_tag;    // The node of general list

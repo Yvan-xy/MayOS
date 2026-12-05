@@ -38,6 +38,23 @@ void ps(void) {
     _syscall0(SYS_PS);
 }
 
+// time
+
+int32_t msleep(uint32_t ms) {
+    return _syscall1(SYS_MSLEEP, ms);
+}
+
+uint32_t sleep(uint32_t seconds) {
+    if (seconds > 1000 * 1000) {    // the kernel's limit, and no overflow below
+        seconds = 1000 * 1000;
+    }
+    return (msleep(seconds * 1000) + 999) / 1000;    // the seconds left, rounded up
+}
+
+uint32_t uptime(void) {
+    return _syscall0(SYS_UPTIME);
+}
+
 // memory: the heap is [start, break); malloc (malloc.c) grows it with sbrk
 
 int32_t brk(void* addr) {

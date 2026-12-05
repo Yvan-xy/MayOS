@@ -117,12 +117,14 @@ To add an architecture, add `src/arch/<arch>/` (with its `arch.mk`) and
 The numbers are in `src/include/common/mayos/syscall.h` and the user-side wrappers in
 `src/user/include/unistd.h` and `dirent.h`: getpid, fork, wait, execv, exit, ps, brk/sbrk,
 open, close, read, write, lseek, pipe, dup2, unlink, stat, mkdir, rmdir, chdir, getcwd,
-opendir, readdir, rewinddir, closedir, putchar, clear. Every syscall takes up to three
+opendir, readdir, rewinddir, closedir, putchar, clear, msleep, uptime. Every syscall takes up to three
 register-sized arguments: on x86 the number goes in `eax` and the arguments in `ebx`,
 `ecx`, `edx` (`int $0x80`); on aarch64 the number in `x8` and the arguments in
 `x0`-`x2` (`svc #0`). `malloc`/`free` are in the user library, on top of `sbrk`.
 `read` returns 0 at the end of a file; `readdir` copies the entry into the caller's
-memory.
+memory. `msleep` sleeps a number of milliseconds (the user library's `sleep` takes
+seconds) and `uptime` gives the milliseconds since boot, both counted in timer ticks
+(1000 a second).
 
 ### How to write user program for MayOS
 
@@ -136,7 +138,7 @@ The first process is `/bin/init` (`src/user/init`), which runs the shell `/bin/s
 (`src/user/sh`) and restarts it if it exits. The shell joins commands with `|` and
 redirects them with `<`, `>` and `>>`, e.g. `ls / | cat > /list`; builtins work in
 pipelines too. `cat` with no file copies its input, and Ctrl-D ends input typed at the
-console.
+console. `sleep 2` (or `sleep 0.5`) waits that many seconds.
 
 Programs see the headers in `src/user/include` (`stdio.h`, `stdlib.h`, `string.h`,
 `unistd.h`, `dirent.h`, `assert.h`) and `src/include/common`, which the kernel shares:

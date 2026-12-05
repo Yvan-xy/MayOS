@@ -212,6 +212,7 @@ test: all
 	    -c 'ls / | cat' -e 'logo.txt' -c 'cat</logo.txt|cat|cat' -e 'by dyf' \
 	    -c 'ls / > /list' -c 'pwd>>/list' -c 'cat /list' -e 'logo.txt' -e '^/$$' -c 'rm /list' \
 	    -c 'ps | cat' -e 'COMMAND' -e '\bsh\b' \
+	    -c 'sleep 0.1' -e 'status: 0' -c 'sleep x' -e 'usage' \
 	    -c '/bin/systest' -e 'systest done: [0-9]+ passed, 0 failed'
 	$(PYTHON) tools/mayfs.py $(TEST_DIR)/fs.img check
 

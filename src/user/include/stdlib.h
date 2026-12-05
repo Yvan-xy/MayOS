@@ -7,5 +7,6 @@
 void* malloc(uint32_t size);
 void free(void* ptr);
 void exit(int32_t status) __attribute__((noreturn));
+int atoi(const char* str);      // an optional sign and decimal digits; 0 if none
 
 #endif

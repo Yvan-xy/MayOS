@@ -35,6 +35,8 @@ typedef enum _SYSCALL_NR {
     SYS_WAIT,
     SYS_PIPE,
     SYS_DUP2,
+    SYS_MSLEEP,
+    SYS_UPTIME,
     SYSCALL_COUNT
 } SYSCALL_NR;
 

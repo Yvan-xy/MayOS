@@ -707,6 +707,28 @@ static void test_fork_without_memory(void) {
     CHECK("and the memory comes back", brk(start) == 0);
 }
 
+/* msleep sleeps at least as long as asked, and sleepers wake in the order
+ * of their times. */
+static void test_sleep(void) {
+    uint32_t start = uptime();
+    CHECK("msleep", msleep(30) == 0);
+    CHECK("... for at least that long", uptime() - start >= 30);
+    CHECK("sleep(0)", sleep(0) == 0);
+    int slow = fork();
+    if (slow == 0) {
+        msleep(80);
+        exit(1);
+    }
+    int fast = fork();
+    if (fast == 0) {
+        msleep(20);
+        exit(2);
+    }
+    int first = wait(NULL);
+    int second = wait(NULL);
+    CHECK("sleepers wake when their time comes", fast > 0 && first == fast && second == slow);
+}
+
 static void test_user_fault(void) {
     int pid = fork();
     if (pid == 0) {
@@ -843,6 +865,7 @@ static void process_tests(void) {
     test_fork_heap();
     test_exec_args();
     test_user_fault();
+    test_sleep();
 }
 
 int main(int argc, char** argv) {

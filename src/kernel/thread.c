@@ -369,7 +369,7 @@ static bool ps_line(list_elem* pelem, intptr_t arg) {
     char* out = pb->end;
     out = ps_int_column(out, t->pid);
     out = t->parent_pid == -1 ? ps_column(out, "NULL") : ps_int_column(out, t->parent_pid);
-    out = ps_column(out, task_states[t->status]);
+    out = ps_column(out, t->sleeping ? "SLEEPING" : task_states[t->status]);
     out = ps_int_column(out, t->elapsed_ticks);
     ASSERT(strlen(t->name) < TASK_NAME_LEN);
     strcpy(out, t->name);

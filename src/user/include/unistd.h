@@ -14,6 +14,11 @@ int32_t wait(int32_t* status);          // reap any child, -1 if there are none
 int32_t execv(const char* path, const char* argv[]);   // returns only on error
 void ps(void);
 
+// time
+int32_t msleep(uint32_t ms);            // sleep ms milliseconds: 0
+uint32_t sleep(uint32_t seconds);       // ... seconds: 0
+uint32_t uptime(void);                  // milliseconds since boot
+
 // files
 int32_t open(const char* pathname, uint8_t flags);
 int32_t close(int32_t fd);

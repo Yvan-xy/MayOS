@@ -10,7 +10,13 @@
 extern volatile uint32_t timer_ticks;   // since boot
 
 void timer_tick(void);
-void ticks_to_sleep(uint32_t sleep_ticks);
-void mtime_sleep(uint32_t m_seconds);
+
+/* Sleep for ms milliseconds (at most MSLEEP_MAX), rounded up to whole
+ * ticks. Returns 0. */
+#define MSLEEP_MAX (1000u * 1000 * 1000)
+uint32_t sys_msleep(uint32_t ms);
+void mtime_sleep(uint32_t ms);  // the same, for drivers
+
+uint32_t sys_uptime(void);      // milliseconds since boot
 
 #endif

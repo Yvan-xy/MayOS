@@ -15,6 +15,7 @@
 #include <dev/console.h>
 #include <kernel/fork.h>
 #include <kernel/exit.h>
+#include <kernel/timer.h>
 #include <kernel/memory.h>
 #include <kernel/thread.h>
 #include <kernel/syscall.h>
@@ -77,6 +78,16 @@ static intptr_t do_brk(ARGS) {
 static intptr_t do_ps(ARGS) {
     sys_ps();
     return 0;
+}
+
+// time
+
+static intptr_t do_msleep(ARGS) {
+    return sys_msleep(a0);
+}
+
+static intptr_t do_uptime(ARGS) {
+    return sys_uptime();
 }
 
 // files
@@ -225,6 +236,8 @@ static syscall_fn* const syscall_table[SYSCALL_COUNT] = {
     [SYS_WAIT]      = do_wait,
     [SYS_PIPE]      = do_pipe,
     [SYS_DUP2]      = do_dup2,
+    [SYS_MSLEEP]    = do_msleep,
+    [SYS_UPTIME]    = do_uptime,
 };
 
 /* The result goes back in the register the arch returns values in; an
