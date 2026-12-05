@@ -74,6 +74,7 @@ int32_t sys_waitpid(int32_t pid, int32_t* status, uint32_t options) {
     struct task_struct* cur = running_thread();
     struct wait_query q = {cur->pid, pid, pid == 0 ? cur->pgid : -pid, options & WUNTRACED};
     INTR_STATUS old_status = close_intr();
+    bool interrupted = false;
     while (1) {
         q.any = false;
         q.ready = NULL;
@@ -99,11 +100,14 @@ int32_t sys_waitpid(int32_t pid, int32_t* status, uint32_t options) {
             set_intr_status(old_status);
             return q.any ? 0 : -1;
         }
-        /* The child wakes us when it exits or stops; a signal may too. */
-        if (!thread_wait(NULL, TASK_WAITING)) {
+        if (interrupted) {
             set_intr_status(old_status);
             return ERESTART;
         }
+        /* The child wakes us when it exits or stops; a signal may too,
+         * and then we look once more: SIGCHLD comes just before the child
+         * that sent it wakes us. */
+        interrupted = !thread_wait(NULL, TASK_WAITING);
     }
 }
 

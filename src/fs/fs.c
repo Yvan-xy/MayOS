@@ -452,24 +452,13 @@ int32_t sys_dup2( int32_t oldfd, int32_t newfd ) {
     return newfd;
 }
 
-/* The console's foreground process group; 0 if there is none, or none of
- * its processes is left (e.g. the shell that had it exited). */
-static int32_t console_foreground( void ) {
-    int32_t foreground = tty_foreground();
-    if ( foreground != 0 && !signal_send_group( foreground, 0 ) ) {
-        tty_set_foreground( 0 );
-        foreground = 0;
-    }
-    return foreground;
-}
-
 /* The console's foreground group, through an fd open on the console. */
 int32_t sys_tcgetpgrp( int32_t fd ) {
     int32_t _fd = fd_local2global( fd );
     if ( _fd == -1 || file_table[ _fd ].fd_kind != FILE_CONSOLE ) {
         return -1;
     }
-    return console_foreground();
+    return tty_foreground();
 }
 
 /* Make pgid (an existing group) the console's foreground group. */
@@ -563,14 +552,9 @@ int32_t sys_write( int32_t fd, const void* buf, uint32_t count ) {
 static bool console_eof_pending;
 
 static int32_t console_read( char* buf, uint32_t count ) {
-    struct task_struct* cur = running_thread();
-    int32_t foreground = console_foreground();
-    if ( foreground != 0 && cur->pgid != foreground ) {
-        if ( cur->parent_pid == INIT_PID || signal_ignored_or_blocked( cur, SIGTTIN ) ) {
-            return -1;
-        }
-        signal_send_group( cur->pgid, SIGTTIN );
-        return ERESTART;
+    int32_t err = tty_check_reader();
+    if ( err != 0 ) {
+        return err;
     }
     if ( count == 0 ) {
         return 0;
@@ -581,7 +565,7 @@ static int32_t console_read( char* buf, uint32_t count ) {
     }
     int32_t got = tty_getchar();
     if ( got < 0 ) {
-        return got;     // ERESTART
+        return got;     // -1 or ERESTART
     }
     char c = got;
     if ( c == TTY_CTRL( 'd' ) ) {

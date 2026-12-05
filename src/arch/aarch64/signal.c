@@ -10,7 +10,7 @@
 
 /* FPCR and FPSR bits a program may set: AHP DN FZ RMode FZ16 and the trap
  * enables; the cumulative flags QC IDC IXC UFC OFC DZC IOC. */
-#define FPCR_USER       0x07d89f00ul
+#define FPCR_USER       0x07c89f00ul
 #define FPSR_USER       0x0800009ful
 
 intptr_t arch_syscall_result(struct regs* r) {
@@ -22,6 +22,10 @@ void arch_syscall_set_result(struct regs* r, intptr_t value) {
 }
 
 /* x8 still holds the number; x0 got the result, so put the argument back. */
+void arch_syscall_set_arg0(struct regs* r, uintptr_t value) {
+    r->orig_x0 = value;     // restarting copies it to x0
+}
+
 void arch_syscall_restart(struct regs* r) {
     r->x[0] = r->orig_x0;
     r->elr -= SVC_SIZE;

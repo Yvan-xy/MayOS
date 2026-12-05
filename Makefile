@@ -221,9 +221,11 @@ test: all
 	    -c 'sleep 100 &' -e '^\[1\] [0-9]+$$' -c 'jobs' -e '^\[1\]\+ +Running +sleep 100 &$$' \
 	    -c 'kill %1' -c 'jobs' -n 'Running' \
 	    -c 'sleep 0.05 &' -c 'sleep 0.2' -e '^\[1\]\+ +Done +sleep 0.05$$' \
-	    -c 'cat &' -c 'sleep 0.1' -e '^\[1\]\+ +Stopped \(tty input\) +cat$$' \
+	    -c 'cat &' -c 'sleep 0.1' -c 'jobs' -e '^\[1\]\+ +Stopped \(tty input\) +cat$$' -n '(?s)Stopped.*Stopped' \
 	    -C 'fg' -w '^cat$$' -C 'hi' -w 'hi' -k ctrl-d -e 'status: 0' \
 	    -c 'cat &' -c 'sleep 0.1' -c 'kill %1' -c 'jobs' -n 'Stopped' \
+	    -c 'sleep 100 &' -c 'kill 0' -c 'kill foo' -e 'not a pid' -c 'jobs' -e 'Running' \
+	    -c 'kill %1' -c 'jobs' -n 'Running' \
 	    -c 'fg' -e 'no such job' -c 'ls / & pwd' -e 'syntax error' \
 	    -c '/bin/systest' -e 'systest done: [0-9]+ passed, 0 failed'
 	$(PYTHON) tools/mayfs.py $(TEST_DIR)/fs.img check

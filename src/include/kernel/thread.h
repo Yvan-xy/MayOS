@@ -43,6 +43,7 @@ struct task_struct {
 
     bool sleeping;            // in sys_msleep, until timer_ticks reaches wake_tick
     uint32_t wake_tick;
+    uint32_t sleep_left;      // the ms an interrupted msleep has left (ERESTARTSLEEP)
     bool alarm_set;           // alarm(): SIGALRM at alarm_tick
     uint32_t alarm_tick;
 

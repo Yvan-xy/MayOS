@@ -429,13 +429,15 @@ static void job_free(int32_t n) {
     }
 }
 
-// the job process pid belongs to, after recording its new status; 0 if none
+/* The job process pid belongs to, after recording its new status; 0 if
+ * none. A process already reaped doesn't count: its pid may be another's
+ * now. */
 static int32_t job_update(int32_t pid, int32_t status) {
     int32_t n, i;
     for (n = 1; n <= MAX_JOBS; n++) {
         struct job* j = &jobs[n - 1];
         for (i = 0; j->pgid != 0 && i < j->nprocs; i++) {
-            if (j->pids[i] != pid) {
+            if (j->pids[i] != pid || j->state[i] == P_DONE) {
                 continue;
             }
             if (WIFSTOPPED(status)) {
@@ -504,13 +506,19 @@ static const char* how_it_ended(int32_t status, char* buf, int32_t size) {
     return buf;
 }
 
-/* Collect what happened to the background jobs, and say which ended or
- * stopped since the last time. Before every prompt. */
-static void report_jobs(void) {
-    int32_t pid, status, n;
+// collect what happened to the background jobs
+static void collect_jobs(void) {
+    int32_t pid, status;
     while ((pid = waitpid(-1, &status, WNOHANG | WUNTRACED)) > 0) {
         job_update(pid, status);
     }
+}
+
+/* Say which background jobs ended or stopped since the last time. Before
+ * every prompt. */
+static void report_jobs(void) {
+    int32_t n;
+    collect_jobs();
     for (n = 1; n <= MAX_JOBS; n++) {
         struct job* j = &jobs[n - 1];
         if (j->pgid == 0) {
@@ -583,6 +591,7 @@ static void foreground_job(int32_t n) {
 // a child of the shell gets the default actions back (exec keeps ignored ones)
 static void default_signals(void) {
     signal(SIGINT, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
     signal(SIGQUIT, SIG_DFL);
     signal(SIGTSTP, SIG_DFL);
     signal(SIGTTIN, SIG_DFL);
@@ -590,16 +599,19 @@ static void default_signals(void) {
 }
 
 /* Take over the console if it's stdin. A shell started in the background
- * waits (stopped by SIGTTIN) until it is brought to the foreground. */
+ * waits (stopped by SIGTTIN) until it is brought to the foreground; the
+ * one init starts takes it from whatever has it (e.g. a job of the shell
+ * before it). */
 static void init_job_control(void) {
     int32_t foreground;
-    while ((foreground = tcgetpgrp(0)) > 0 && foreground != getpgrp()) {
+    while ((foreground = tcgetpgrp(0)) > 0 && foreground != getpgrp() && getppid() != 1) {
         kill(0, SIGTTIN);
     }
     interactive = foreground != -1;
     if (!interactive) {
         return;
     }
+    signal(SIGTERM, SIG_IGN);   // kill 0 mustn't end it
     signal(SIGQUIT, SIG_IGN);
     signal(SIGTSTP, SIG_IGN);
     signal(SIGTTIN, SIG_IGN);
@@ -703,14 +715,21 @@ static void run_pipeline(int32_t n, bool background, const char* cmd) {
     foreground_job(job_n);
 }
 
-// the job a fg/bg/kill argument names: %n or n, or the current job; 0 if none
+/* The job a fg/bg/kill argument names: %n or n, or the current job; 0
+ * if none, or it has ended (the next prompt says how). */
 static int32_t job_arg(const char* who, const char* arg) {
+    collect_jobs();     // what each is doing now
     int32_t n = current_job;
     if (arg != NULL) {
         n = atoi(arg[0] == '%' ? arg + 1 : arg);
     }
+    const char* name = arg != NULL ? arg : "current";
     if (n < 1 || n > MAX_JOBS || jobs[n - 1].pgid == 0) {
-        dprintf(2, "%s: %s: no such job\n", who, arg != NULL ? arg : "current");
+        dprintf(2, "%s: %s: no such job\n", who, name);
+        return 0;
+    }
+    if (job_state(&jobs[n - 1]) == P_DONE) {
+        dprintf(2, "%s: %s: job has ended\n", who, name);
         return 0;
     }
     return n;
@@ -718,16 +737,22 @@ static int32_t job_arg(const char* who, const char* arg) {
 
 static void builtin_jobs(uint32_t argc UNUSED, char** argv UNUSED) {
     int32_t n;
-    report_jobs();
+    collect_jobs();
     for (n = 1; n <= MAX_JOBS; n++) {
         struct job* j = &jobs[n - 1];
         if (j->pgid == 0) {
             continue;
         }
-        if (job_state(j) == P_RUNNING) {
+        enum proc_state st = job_state(j);
+        if (st == P_RUNNING) {
             job_print(n, "Running", " &");
-        } else {
+        } else if (st == P_STOPPED) {
             job_print(n, strsignal(j->stop_sig), "");
+            j->notified = true;
+        } else {
+            char buf[16];
+            job_print(n, how_it_ended(j->status, buf, sizeof(buf)), "");
+            job_free(n);
         }
     }
 }
@@ -754,8 +779,24 @@ static void builtin_bg(uint32_t argc, char** argv) {
     job_print(n, "Running", " &");
 }
 
+// [-]digits
+static bool is_number(const char* s) {
+    if (*s == '-') {
+        s++;
+    }
+    if (*s == 0) {
+        return false;
+    }
+    for (; *s; s++) {
+        if (*s < '0' || *s > '9') {
+            return false;
+        }
+    }
+    return true;
+}
+
 /* kill [-SIG] pid|%job ...: SIG a name (INT, SIGINT) or number, TERM by
- * default. kill -l lists the signals. */
+ * default; a negative pid is a process group. kill -l lists the signals. */
 static void builtin_kill(uint32_t argc, char** argv) {
     int32_t sig = SIGTERM;
     uint32_t i = 1;
@@ -792,6 +833,8 @@ static void builtin_kill(uint32_t argc, char** argv) {
                     && sig != SIGTSTP && sig != SIGTTIN && sig != SIGTTOU) {
                 job_continue(n);
             }
+        } else if (!is_number(argv[i])) {
+            dprintf(2, "kill: %s: not a pid or %%job\n", argv[i]);
         } else if (kill(atoi(argv[i]), sig) == -1) {
             dprintf(2, "kill: (%s): no such process\n", argv[i]);
         }

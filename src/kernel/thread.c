@@ -40,9 +40,23 @@ static void idle(void* arg UNUSED) {
     }
 }
 
+static bool pgid_in_use(list_elem* elem, intptr_t pgid) {
+    struct task_struct* t = elem2entry(struct task_struct, all_list_tag, elem);
+    return t->pgdir != NULL && t->pgid == pgid;
+}
+
+/* The lowest free pid that isn't some process group's id either: the new
+ * process may make a group of its own with it (setpgid), which mustn't
+ * join a group whose first process has gone. */
 static uint16_t allocate_pid(void) {
     lock_acquire(&pid_pool.pid_lock);
+    INTR_STATUS old = close_intr();     // the task list holds still
     int32_t bit_idx = bitmap_scan(&pid_pool.pid_bitmap, 1, SKIP_ZERO);
+    while (bit_idx != -1 && list_traversal(&thread_all_list, pgid_in_use,
+                                           bit_idx + pid_pool.pid_start) != NULL) {
+        bit_idx = bitmap_scan(&pid_pool.pid_bitmap, 1, bit_idx + 1);
+    }
+    set_intr_status(old);
     if (bit_idx == -1) {
         PANIC("allocate_pid: out of pids");
     }

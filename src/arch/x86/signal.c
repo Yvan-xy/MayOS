@@ -23,7 +23,9 @@ void x86_syscall(struct regs* r) {
     intptr_t result = syscall_dispatch(nr, r->ebx, r->ecx, r->edx);
     close_intr();
     r->eax = result;
-    signal_deliver(r, nr != SYS_SIGRETURN);     // sigreturn's "result" is a restored eax
+    /* sigreturn's "result" is a restored eax, and uptime's may be any 32
+     * bits, ERESTART's too: neither restarts. */
+    signal_deliver(r, nr != SYS_SIGRETURN && nr != SYS_UPTIME);
 }
 
 intptr_t arch_syscall_result(struct regs* r) {
@@ -32,6 +34,10 @@ intptr_t arch_syscall_result(struct regs* r) {
 
 void arch_syscall_set_result(struct regs* r, intptr_t value) {
     r->eax = value;
+}
+
+void arch_syscall_set_arg0(struct regs* r, uintptr_t value) {
+    r->ebx = value;
 }
 
 void arch_syscall_restart(struct regs* r) {

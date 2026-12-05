@@ -798,6 +798,30 @@ static int wait_for(int pid) {
     return pid > 0 && waitpid(pid, &status, 0) == pid ? status : -1;
 }
 
+/* For a signal that must reach a child while it is blocked in a syscall:
+ * ready_open before the fork; the child calls child_ready just before the
+ * syscall, and the parent wait_ready before the kill. The parent then
+ * waits 20 ms more, by when the child is surely in its syscall. */
+static int32_t ready_fds[2];
+
+static void ready_open(void) {
+    pipe(ready_fds);
+}
+
+static void child_ready(void) {
+    close(ready_fds[0]);
+    write(ready_fds[1], "r", 1);
+    close(ready_fds[1]);
+}
+
+static void wait_ready(void) {
+    char c;
+    close(ready_fds[1]);
+    read(ready_fds[0], &c, 1);  // or 0, if the child is gone
+    close(ready_fds[0]);
+    msleep(20);
+}
+
 /* Handlers: run before kill returns, see their signal, keep the
  * interrupted code's registers and FP state, can be blocked. */
 static void test_signal_handlers(void) {
@@ -857,16 +881,18 @@ static void test_signal_processes(void) {
     kill(pid, SIGTERM);
     CHECK("SIGTERM kills by default", killed_by(wait_for(pid), SIGTERM));
 
+    ready_open();
     pid = fork();
     if (pid == 0) {
         sigset_t all;
         sigfillset(&all);
         sigprocmask(SIG_BLOCK, &all, NULL);
         signal(SIGTERM, SIG_IGN);
+        child_ready();
         pause();
         exit(1);
     }
-    msleep(20);
+    wait_ready();
     kill(pid, SIGTERM);     // ignored
     kill(pid, SIGKILL);
     CHECK("SIGKILL kills whatever is blocked", killed_by(wait_for(pid), SIGKILL));
@@ -878,15 +904,17 @@ static void test_signal_processes(void) {
         int32_t fds[2];
         char c = 0;
         pipe(fds);
+        ready_open();
         pid = fork();
         if (pid == 0) {
             install(SIGUSR1, on_signal, flags ? SA_RESTART : 0);
             close(fds[1]);
+            child_ready();
             int n = read(fds[0], &c, 1);
             exit(caught == SIGUSR1 && (flags ? n == 1 && c == 'z' : n == -1) ? 0 : 1);
         }
         close(fds[0]);
-        msleep(20);         // it's waiting in read now
+        wait_ready();       // it's waiting in read now
         kill(pid, SIGUSR1);
         msleep(20);
         write(fds[1], "z", 1);
@@ -896,27 +924,32 @@ static void test_signal_processes(void) {
     }
     signal(SIGPIPE, SIG_DFL);
 
+    ready_open();
     pid = fork();
     if (pid == 0) {
         install(SIGUSR1, on_signal, 0);
+        alarm(3);           // if a signal came too early, pause would never end
+        child_ready();
         uint32_t left = msleep(5000);
         int paused = pause();
         exit(left > 0 && left < 5000 && paused == -1 ? 0 : 1);
     }
-    msleep(20);
+    wait_ready();
     kill(pid, SIGUSR1);     // ends the sleep
     msleep(20);
     kill(pid, SIGUSR1);     // ends the pause
     CHECK("a signal ends msleep early and pause", exited_with(wait_for(pid), 0));
 
     // stopped and continued: pause carries on as if nothing happened
+    ready_open();
     pid = fork();
     if (pid == 0) {
+        child_ready();
         pause();
         exit(3);
     }
     int status = -1;
-    msleep(20);             // in pause by now: the stop interrupts it
+    wait_ready();           // in pause by now: the stop interrupts it
     kill(pid, SIGSTOP);
     CHECK("waitpid reports a stopped child",
           waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status) && WSTOPSIG(status) == SIGSTOP);
@@ -927,6 +960,21 @@ static void test_signal_processes(void) {
     kill(pid, SIGTERM);
     CHECK("... still in pause", killed_by(wait_for(pid), SIGTERM));
 
+    // a stop pauses msleep, which sleeps the rest once continued
+    ready_open();
+    pid = fork();
+    if (pid == 0) {
+        uint32_t start = uptime();
+        child_ready();
+        int32_t left = msleep(200);
+        exit(left == 0 && uptime() - start >= 200 ? 0 : 1);
+    }
+    wait_ready();
+    kill(pid, SIGSTOP);
+    waitpid(pid, &status, WUNTRACED);
+    kill(pid, SIGCONT);
+    CHECK("msleep goes on after a stop", exited_with(wait_for(pid), 0));
+
     caught = 0;
     signal(SIGCHLD, on_signal);
     pid = fork();
@@ -934,6 +982,13 @@ static void test_signal_processes(void) {
         exit(0);
     }
     CHECK("SIGCHLD when a child exits", exited_with(wait_for(pid), 0) && caught == SIGCHLD);
+    install(SIGCHLD, on_signal, 0);     // no SA_RESTART
+    pid = fork();
+    if (pid == 0) {
+        msleep(20);         // the parent waits by then
+        exit(5);
+    }
+    CHECK("... which doesn't make waitpid miss the child", exited_with(wait_for(pid), 5));
     signal(SIGCHLD, SIG_DFL);
 
     pid = fork();
@@ -1025,6 +1080,30 @@ static void test_process_groups(void) {
           waitpid(-first, &status, 0) > 0 && killed_by(status, SIGTERM)
           && waitpid(-first, &status, 0) > 0 && killed_by(status, SIGTERM));
     CHECK("... and the group is gone", kill(-first, 0) == -1);
+
+    // a group outlives its first process, and so does its id
+    first = fork();
+    if (first == 0) {
+        setpgid(0, 0);
+        exit(0);
+    }
+    setpgid(first, first);
+    second = fork();
+    if (second == 0) {
+        setpgid(0, first);
+        pause();
+        exit(1);
+    }
+    setpgid(second, first);
+    wait_for(first);
+    pid = fork();
+    if (pid == 0) {
+        exit(0);
+    }
+    CHECK("a group's id isn't a new process's pid", pid != first);
+    wait_for(pid);
+    kill(second, SIGKILL);
+    wait_for(second);
 
     pid = fork();
     if (pid == 0) {

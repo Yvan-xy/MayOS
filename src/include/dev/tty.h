@@ -20,10 +20,18 @@
 
 void tty_init(void);
 void tty_input(char c);     // interrupts off; dropped if the buffer is full
-int32_t tty_getchar(void);  // waits for one (0-255); ERESTART if a signal comes first
+/* May the current process read now? 0 if no group has the console or its
+ * group does. Otherwise -1 if it can't be stopped for it (it ignores or
+ * blocks SIGTTIN, or init adopted it: no shell would continue it), else
+ * its group gets SIGTTIN and ERESTART: the read starts over once it is
+ * continued. */
+int32_t tty_check_reader(void);
+/* Waits for one char (0-255), as tty_check_reader allows; ERESTART if a
+ * signal comes first. */
+int32_t tty_getchar(void);
 bool tty_poll(char* c);     // one if there is one, without waiting
 
 void tty_set_foreground(int32_t pgid);  // 0: none
-int32_t tty_foreground(void);
+int32_t tty_foreground(void);   // 0 if none, or none of its processes is left
 
 #endif

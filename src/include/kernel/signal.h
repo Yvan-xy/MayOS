@@ -28,6 +28,9 @@ struct regs;
 
 #define ERESTART        (-512)  // restart unless a handler without SA_RESTART runs
 #define ERESTARTNOHAND  (-514)  // restart unless any handler runs
+/* msleep: restart for the ms left (the task's sleep_left), unless a
+ * handler runs: then they are its result. */
+#define ERESTARTSLEEP   (-516)
 
 /* A process's action for one signal. */
 struct k_sigaction {
@@ -83,9 +86,11 @@ bool arch_signal_frame(struct regs* r, int sig, uintptr_t handler, uintptr_t res
 bool arch_signal_return(struct regs* r, sigset_t* blocked);
 
 /* A syscall's result in r, and making r execute the syscall again (the
- * arch keeps its number and first argument for this). */
+ * arch keeps its number and first argument for this; set_arg0 changes
+ * the first argument it is restarted with). */
 intptr_t arch_syscall_result(struct regs* r);
 void arch_syscall_set_result(struct regs* r, intptr_t value);
+void arch_syscall_set_arg0(struct regs* r, uintptr_t value);
 void arch_syscall_restart(struct regs* r);
 
 #endif

@@ -48,25 +48,50 @@ static char take(void) {
     return c;
 }
 
-int32_t tty_getchar(void) {
+int32_t tty_foreground(void) {
     INTR_STATUS old = close_intr();
-    while (count == 0) {
-        if (!thread_wait(&readers, TASK_BLOCKED)) {
-            set_intr_status(old);
-            return ERESTART;
-        }
+    if (foreground != 0 && !signal_send_group(foreground, 0)) {
+        foreground = 0;     // e.g. the shell that had it exited
     }
-    char c = take();
+    int32_t pgid = foreground;
     set_intr_status(old);
-    return (uint8_t)c;
+    return pgid;
 }
 
 void tty_set_foreground(int32_t pgid) {
     foreground = pgid;
 }
 
-int32_t tty_foreground(void) {
-    return foreground;
+int32_t tty_check_reader(void) {
+    struct task_struct* cur = running_thread();
+    int32_t pgid = tty_foreground();
+    if (pgid == 0 || cur->pgid == pgid) {
+        return 0;
+    }
+    if (cur->parent_pid == INIT_PID || signal_ignored_or_blocked(cur, SIGTTIN)) {
+        return -1;
+    }
+    signal_send_group(cur->pgid, SIGTTIN);
+    return ERESTART;
+}
+
+/* The check is made again after every wait: the console may have gone to
+ * another group meanwhile (e.g. a new shell took it from the one that
+ * started this reader and was killed). */
+int32_t tty_getchar(void) {
+    INTR_STATUS old = close_intr();
+    int32_t result;
+    while ((result = tty_check_reader()) == 0 && count == 0) {
+        if (!thread_wait(&readers, TASK_BLOCKED)) {
+            result = ERESTART;
+            break;
+        }
+    }
+    if (result == 0) {
+        result = (uint8_t)take();
+    }
+    set_intr_status(old);
+    return result;
 }
 
 bool tty_poll(char* c) {

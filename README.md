@@ -135,7 +135,8 @@ default action terminates, stops or ignores the process; SIGKILL and SIGSTOP can
 caught or blocked, and SIGCONT continues a stopped process. The kernel acts on pending
 signals whenever a process returns to user mode, so a signal reaches even a program
 spinning in a loop, and wakes one blocked in `read`, `waitpid`, `msleep` or `pause`: the
-syscall then fails, or with `SA_RESTART` (which `signal` sets) starts over. A handler
+syscall then fails (`msleep` returns the milliseconds left), or with `SA_RESTART` (which
+`signal` sets) starts over; one that stops the process only pauses the syscall. A handler
 runs on a frame the kernel pushes on the user stack, with the interrupted registers and
 FP state; it returns into the user library, which calls `sigreturn`. A program that
 faults is killed by SIGSEGV, SIGILL, SIGFPE or SIGBUS; writing to a pipe nobody reads

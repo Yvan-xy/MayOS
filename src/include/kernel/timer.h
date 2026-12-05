@@ -15,7 +15,7 @@ void timer_tick(void);
  * ticks. Returns 0, or the milliseconds left if a signal ended the sleep
  * early. */
 #define MSLEEP_MAX (1000u * 1000 * 1000)
-uint32_t sys_msleep(uint32_t ms);
+int32_t sys_msleep(uint32_t ms);
 void mtime_sleep(uint32_t ms);  // the same for drivers, which signals don't cut short
 
 /* SIGALRM to the caller in that many seconds (0: none), replacing an

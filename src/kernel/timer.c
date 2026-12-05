@@ -106,8 +106,16 @@ static uint32_t sleep_ms(uint32_t ms, bool interruptible) {
     return left;
 }
 
-uint32_t sys_msleep(uint32_t ms) {
-    return sleep_ms(ms, true);
+/* A signal that runs a handler ends the sleep: msleep returns the ms
+ * left. One that stops the process only pauses it: once continued, it
+ * sleeps for the rest. */
+int32_t sys_msleep(uint32_t ms) {
+    uint32_t left = sleep_ms(ms, true);
+    if (left == 0) {
+        return 0;
+    }
+    running_thread()->sleep_left = left;
+    return ERESTARTSLEEP;
 }
 
 void mtime_sleep(uint32_t ms) {

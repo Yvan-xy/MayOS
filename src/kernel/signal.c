@@ -145,7 +145,8 @@ void signal_deliver(struct regs* r, bool syscall) {
     ASSERT(get_intr_status() == INTR_OFF);
     struct task_struct* cur = running_thread();
     intptr_t result = syscall ? arch_syscall_result(r) : 0;
-    bool restart = syscall && (result == ERESTART || result == ERESTARTNOHAND);
+    bool restart = syscall
+                   && (result == ERESTART || result == ERESTARTNOHAND || result == ERESTARTSLEEP);
     int sig;
     while ((sig = next_signal(cur)) != 0) {
         cur->sig_pending &= ~SIG_BIT(sig);
@@ -168,7 +169,7 @@ void signal_deliver(struct regs* r, bool syscall) {
             if (result == ERESTART && (ka->flags & SA_RESTART)) {
                 arch_syscall_restart(r);
             } else {
-                arch_syscall_set_result(r, -1);
+                arch_syscall_set_result(r, result == ERESTARTSLEEP ? (intptr_t)cur->sleep_left : -1);
             }
             restart = false;
         }
@@ -189,8 +190,11 @@ void signal_deliver(struct regs* r, bool syscall) {
         close_intr();
         break;      // signals still pending come when the handler returns
     }
-    if (restart) {
-        arch_syscall_restart(r);    // nothing ran in between: carry on waiting
+    if (restart) {      // nothing ran in between: carry on waiting
+        if (result == ERESTARTSLEEP) {
+            arch_syscall_set_arg0(r, cur->sleep_left);
+        }
+        arch_syscall_restart(r);
     }
 }
 
@@ -247,6 +251,9 @@ int32_t sys_sigaction(int32_t sig, const struct sigaction* act, struct sigaction
 
 int32_t sys_sigprocmask(int32_t how, sigset_t set, sigset_t* old) {
     struct task_struct* cur = running_thread();
+    if (how != SIG_BLOCK && how != SIG_UNBLOCK && how != SIG_SETMASK) {
+        return -1;
+    }
     if (old != NULL) {
         *old = cur->sig_blocked;
     }
