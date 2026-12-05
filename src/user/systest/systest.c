@@ -7,6 +7,7 @@
  *   /bin/systest args ...   (used by the exec test) check the argv it was given
  *   /bin/systest fpreset    (used by the FP test) exit 42 if the FP state is the default
  *   /bin/systest sigexec    (used by the signal tests) exit 42 if exec reset the handlers
+ *   /bin/systest spin       print "spinning", then loop until a signal ends it (job control)
  *
  * Prints "FAIL ..." for each failed check and finishes with
  * "systest done: N passed, M failed". The exit status is the failure count.
@@ -990,11 +991,93 @@ static void test_alarm(void) {
     signal(SIGALRM, SIG_DFL);
 }
 
+/* Process groups, and what they do with the console. */
+static void test_process_groups(void) {
+    int status = -1;
+    int pid = fork();
+    if (pid == 0) {
+        exit(getpgrp() == getpgid(getppid()) ? 0 : 1);
+    }
+    CHECK("a child is in its parent's group", exited_with(wait_for(pid), 0));
+    CHECK("setpgid only moves the caller and its children", setpgid(1, getpgrp()) == -1);
+    CHECK("... into a group that exists", setpgid(0, 1000) == -1);
+
+    // a group of two, signalled together
+    int first = fork();
+    if (first == 0) {
+        setpgid(0, 0);
+        pause();
+        exit(1);
+    }
+    setpgid(first, first);  // both sides: whichever runs first, it's done
+    int second = fork();
+    if (second == 0) {
+        setpgid(0, first);
+        pause();
+        exit(1);
+    }
+    setpgid(second, first);
+    CHECK("getpgid", getpgid(second) == first && getpgid(0) == getpgrp());
+    CHECK("waitpid(0) waits only for the caller's group", waitpid(0, &status, WNOHANG) == -1);
+    msleep(20);
+    CHECK("kill(-pgid)", kill(-first, SIGTERM) == 0);
+    CHECK("... reaches all of the group",
+          waitpid(-first, &status, 0) > 0 && killed_by(status, SIGTERM)
+          && waitpid(-first, &status, 0) > 0 && killed_by(status, SIGTERM));
+    CHECK("... and the group is gone", kill(-first, 0) == -1);
+
+    pid = fork();
+    if (pid == 0) {
+        setpgid(0, 0);
+        caught = 0;
+        signal(SIGUSR1, on_signal);
+        kill(0, SIGUSR1);
+        exit(caught == SIGUSR1 ? 0 : 1);
+    }
+    CHECK("kill(0) signals the caller's group", exited_with(wait_for(pid), 0));
+
+    int32_t fds[2];
+    pipe(fds);
+    CHECK("tcgetpgrp and tcsetpgrp only on the console",
+          tcgetpgrp(fds[0]) == -1 && tcsetpgrp(fds[0], getpgrp()) == -1);
+    close(fds[0]);
+    close(fds[1]);
+
+    if (tcgetpgrp(0) != getpgrp()) {
+        return;     // stdin isn't the console, or we're in the background
+    }
+    CHECK("tcsetpgrp needs a group that exists", tcsetpgrp(0, 1000) == -1);
+    pid = fork();
+    if (pid == 0) {
+        setpgid(0, 0);      // not the console's group any more
+        alarm(2);           // if the read did wait for a key
+        char c;
+        read(0, &c, 1);
+        exit(1);
+    }
+    setpgid(pid, pid);
+    CHECK("reading the console from the background stops the group",
+          waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status)
+          && WSTOPSIG(status) == SIGTTIN);
+    kill(pid, SIGKILL);
+    wait_for(pid);
+    pid = fork();
+    if (pid == 0) {
+        setpgid(0, 0);
+        signal(SIGTTIN, SIG_IGN);
+        alarm(2);
+        char c;
+        exit(read(0, &c, 1) == -1 ? 0 : 1);
+    }
+    CHECK("... or fails if SIGTTIN is ignored", exited_with(wait_for(pid), 0));
+}
+
 static void test_signals(void) {
     test_signal_handlers();
     test_signal_processes();
     test_sigreturn();
     test_alarm();
+    test_process_groups();
 }
 
 /* Some floating-point work; the same code gives the same bits every time.
@@ -1135,6 +1218,13 @@ int main(int argc, char** argv) {
         sigaction(SIGUSR1, NULL, &usr1);
         sigaction(SIGUSR2, NULL, &usr2);
         return usr1.sa_handler == SIG_DFL && usr2.sa_handler == SIG_IGN ? 42 : 1;
+    }
+    if (argc >= 2 && !strcmp(argv[1], "spin")) {
+        printf("spinning\n");
+        volatile uint32_t n = 0;
+        while (1) {
+            n++;
+        }
     }
     if (argc >= 2 && !strcmp(argv[1], "fpreset")) {
         return test_fp_get_rounding() == 0 ? 42 : 1;

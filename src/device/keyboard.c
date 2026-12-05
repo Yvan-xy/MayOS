@@ -165,8 +165,8 @@ static void kb_handler(uint32_t irq UNUSED) {
         ch = kb_map[sc & 0x7f];
     }
 
-    if ((kb_mode & CTRL) && ch >= 'a' && ch <= 'z') {
-        ch = TTY_CTRL(ch);      // Ctrl-C is 3, Ctrl-L 12, ...
+    if ((kb_mode & CTRL) && ((ch >= 'a' && ch <= 'z') || ch == '\\')) {
+        ch = TTY_CTRL(ch);      // Ctrl-C is 3, Ctrl-L 12, Ctrl-\ 28, ...
     }
 
     if (kb_mode & ALT) {

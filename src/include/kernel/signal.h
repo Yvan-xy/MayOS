@@ -47,6 +47,7 @@ bool signal_send_group(int32_t pgid, int sig);
 
 /* t has a signal that ends an interruptible wait: pending and not blocked. */
 bool signal_pending(struct task_struct* t);
+bool signal_ignored_or_blocked(struct task_struct* t, int sig);
 
 /* Act on the current process's pending signals before it returns to user
  * mode through r: called at the end of every trap from user mode, with
@@ -64,6 +65,8 @@ int32_t sys_sigaction(int32_t sig, const struct sigaction* act, struct sigaction
 int32_t sys_sigprocmask(int32_t how, sigset_t set, sigset_t* old);
 intptr_t sys_sigreturn(void);
 int32_t sys_pause(void);
+int32_t sys_setpgid(int32_t pid, int32_t pgid);
+int32_t sys_getpgid(int32_t pid);   // 0: the caller
 
 /* What each arch provides (src/arch/<arch>/signal.c). */
 

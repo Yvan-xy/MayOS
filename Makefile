@@ -213,6 +213,18 @@ test: all
 	    -c 'ls / > /list' -c 'pwd>>/list' -c 'cat /list' -e 'logo.txt' -e '^/$$' -c 'rm /list' \
 	    -c 'ps | cat' -e 'COMMAND' -e '\bsh\b' \
 	    -c 'sleep 0.1' -e 'status: 0' -c 'sleep x' -e 'usage' \
+	    -C '/bin/systest spin' -w spinning -k ctrl-c -e '\^C' -e 'Interrupt' \
+	    -C '/bin/systest spin' -w spinning -k ctrl-z -e '\^Z' -e '^\[1\]\+ +Stopped +/bin/systest spin$$' \
+	    -c 'jobs' -e '^\[1\]\+ +Stopped +/bin/systest spin$$' \
+	    -c 'bg' -e 'Running +/bin/systest spin &' -c 'jobs' -e 'Running' \
+	    -C 'fg' -w 'systest spin' -k ctrl-c -e 'Interrupt' -c 'jobs' -n 'systest' \
+	    -c 'sleep 100 &' -e '^\[1\] [0-9]+$$' -c 'jobs' -e '^\[1\]\+ +Running +sleep 100 &$$' \
+	    -c 'kill %1' -c 'jobs' -n 'Running' \
+	    -c 'sleep 0.05 &' -c 'sleep 0.2' -e '^\[1\]\+ +Done +sleep 0.05$$' \
+	    -c 'cat &' -c 'sleep 0.1' -e '^\[1\]\+ +Stopped \(tty input\) +cat$$' \
+	    -C 'fg' -w '^cat$$' -C 'hi' -w 'hi' -k ctrl-d -e 'status: 0' \
+	    -c 'cat &' -c 'sleep 0.1' -c 'kill %1' -c 'jobs' -n 'Stopped' \
+	    -c 'fg' -e 'no such job' -c 'ls / & pwd' -e 'syntax error' \
 	    -c '/bin/systest' -e 'systest done: [0-9]+ passed, 0 failed'
 	$(PYTHON) tools/mayfs.py $(TEST_DIR)/fs.img check
 

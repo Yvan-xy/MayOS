@@ -3,6 +3,7 @@
 #include <system.h>
 #include <dev/tty.h>
 #include <lib/list.h>
+#include <kernel/signal.h>
 #include <kernel/thread.h>
 #include <kernel/interrupt.h>
 
@@ -11,6 +12,7 @@
 static char buf[TTY_BUF_SIZE];
 static uint32_t head, tail, count;  // where the next char goes, comes from; how many
 static list readers;                // waiting for input
+static int32_t foreground;          // the process group keys signal; 0: none
 
 void tty_init(void) {
     list_init(&readers);
@@ -21,6 +23,13 @@ void tty_input(char c) {
         c = '\b';
     } else if (c == '\r') {    // ... and CR for Enter: programs read lines ending in \n
         c = '\n';
+    }
+    int sig = c == TTY_CTRL('c') ? SIGINT
+            : c == TTY_CTRL('z') ? SIGTSTP
+            : c == TTY_CTRL('\\') ? SIGQUIT : 0;
+    if (sig != 0 && foreground != 0 && signal_send_group(foreground, sig)) {
+        head = tail = count = 0;    // what was typed ahead goes too
+        return;
     }
     if (count == TTY_BUF_SIZE) {
         return;     // dropped
@@ -50,6 +59,14 @@ int32_t tty_getchar(void) {
     char c = take();
     set_intr_status(old);
     return (uint8_t)c;
+}
+
+void tty_set_foreground(int32_t pgid) {
+    foreground = pgid;
+}
+
+int32_t tty_foreground(void) {
+    return foreground;
 }
 
 bool tty_poll(char* c) {

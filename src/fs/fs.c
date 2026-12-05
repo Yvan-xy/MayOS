@@ -452,6 +452,37 @@ int32_t sys_dup2( int32_t oldfd, int32_t newfd ) {
     return newfd;
 }
 
+/* The console's foreground process group; 0 if there is none, or none of
+ * its processes is left (e.g. the shell that had it exited). */
+static int32_t console_foreground( void ) {
+    int32_t foreground = tty_foreground();
+    if ( foreground != 0 && !signal_send_group( foreground, 0 ) ) {
+        tty_set_foreground( 0 );
+        foreground = 0;
+    }
+    return foreground;
+}
+
+/* The console's foreground group, through an fd open on the console. */
+int32_t sys_tcgetpgrp( int32_t fd ) {
+    int32_t _fd = fd_local2global( fd );
+    if ( _fd == -1 || file_table[ _fd ].fd_kind != FILE_CONSOLE ) {
+        return -1;
+    }
+    return console_foreground();
+}
+
+/* Make pgid (an existing group) the console's foreground group. */
+int32_t sys_tcsetpgrp( int32_t fd, int32_t pgid ) {
+    int32_t _fd = fd_local2global( fd );
+    if ( _fd == -1 || file_table[ _fd ].fd_kind != FILE_CONSOLE || pgid <= 0
+            || !signal_send_group( pgid, 0 ) ) {
+        return -1;
+    }
+    tty_set_foreground( pgid );
+    return 0;
+}
+
 /* A new pipe: fds[0] reads, fds[1] writes. 0, or -1 if out of memory or
  * fds. */
 int32_t sys_pipe( int32_t fds[ 2 ] ) {
@@ -523,10 +554,24 @@ int32_t sys_write( int32_t fd, const void* buf, uint32_t count ) {
 /* From the console: waits for one character, then takes what else has
  * been typed, up to count. Ctrl-D is the end of the input: a read that
  * meets it first gives 0; one that meets it later stops there, and the
- * next read gives 0. */
+ * next read gives 0.
+ *
+ * Only the foreground process group may read (if there is one): another
+ * process gets SIGTTIN, which stops its group, and reads again once
+ * continued (ERESTART). If it ignores or blocks SIGTTIN, or init adopted
+ * it (no shell is there to continue it), the read fails. */
 static bool console_eof_pending;
 
 static int32_t console_read( char* buf, uint32_t count ) {
+    struct task_struct* cur = running_thread();
+    int32_t foreground = console_foreground();
+    if ( foreground != 0 && cur->pgid != foreground ) {
+        if ( cur->parent_pid == INIT_PID || signal_ignored_or_blocked( cur, SIGTTIN ) ) {
+            return -1;
+        }
+        signal_send_group( cur->pgid, SIGTTIN );
+        return ERESTART;
+    }
     if ( count == 0 ) {
         return 0;
     }

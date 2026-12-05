@@ -34,6 +34,26 @@ int32_t wait(int32_t* status) {
     return waitpid(-1, status, 0);
 }
 
+int32_t setpgid(int32_t pid, int32_t pgid) {
+    return _syscall2(SYS_SETPGID, pid, pgid);
+}
+
+int32_t getpgid(int32_t pid) {
+    return _syscall1(SYS_GETPGID, pid);
+}
+
+int32_t getpgrp(void) {
+    return getpgid(0);
+}
+
+int32_t tcsetpgrp(int32_t fd, int32_t pgid) {
+    return _syscall2(SYS_TCSETPGRP, fd, pgid);
+}
+
+int32_t tcgetpgrp(int32_t fd) {
+    return _syscall1(SYS_TCGETPGRP, fd);
+}
+
 int32_t execv(const char* path, const char* argv[]) {
     return _syscall2(SYS_EXECV, path, argv);
 }

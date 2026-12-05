@@ -107,6 +107,24 @@ static intptr_t do_pause(ARGS) {
     return sys_pause();
 }
 
+// process groups and the console's foreground group
+
+static intptr_t do_setpgid(ARGS) {
+    return sys_setpgid((int32_t)a0, (int32_t)a1);
+}
+
+static intptr_t do_getpgid(ARGS) {
+    return sys_getpgid((int32_t)a0);
+}
+
+static intptr_t do_tcsetpgrp(ARGS) {
+    return sys_tcsetpgrp((int32_t)a0, (int32_t)a1);
+}
+
+static intptr_t do_tcgetpgrp(ARGS) {
+    return sys_tcgetpgrp((int32_t)a0);
+}
+
 static intptr_t do_brk(ARGS) {
     return sys_brk(a0);    // an address, checked against the heap's bounds
 }
@@ -285,6 +303,10 @@ static syscall_fn* const syscall_table[SYSCALL_COUNT] = {
     [SYS_SIGRETURN] = do_sigreturn,
     [SYS_PAUSE]     = do_pause,
     [SYS_GETPPID]   = do_getppid,
+    [SYS_SETPGID]   = do_setpgid,
+    [SYS_GETPGID]   = do_getpgid,
+    [SYS_TCSETPGRP] = do_tcsetpgrp,
+    [SYS_TCGETPGRP] = do_tcgetpgrp,
 };
 
 /* The result goes back in the register the arch returns values in; an

@@ -30,6 +30,10 @@ static bool sig_ignored(struct task_struct* t, int sig) {
     return false;
 }
 
+bool signal_ignored_or_blocked(struct task_struct* t, int sig) {
+    return sig_ignored(t, sig) || (t->sig_blocked & SIG_BIT(sig));
+}
+
 bool signal_pending(struct task_struct* t) {
     return (t->sig_pending & ~t->sig_blocked) != 0;
 }
@@ -276,6 +280,40 @@ intptr_t sys_sigreturn(void) {
     }
     cur->sig_blocked = blocked & ALL_SIGNALS & ~UNBLOCKABLE;
     return arch_syscall_result(r);
+}
+
+/* setpgid: move process pid (0: the caller), which is the caller or its
+ * child, into group pgid (0: pid's own number), which must be a new group
+ * of its own or one that exists. */
+int32_t sys_setpgid(int32_t pid, int32_t pgid) {
+    struct task_struct* cur = running_thread();
+    if (pid == 0) {
+        pid = cur->pid;
+    }
+    if (pgid == 0) {
+        pgid = pid;
+    }
+    if (pid < 0 || pgid < 0) {
+        return -1;
+    }
+    INTR_STATUS old = close_intr();
+    struct task_struct* t = pid2thread(pid);
+    bool ok = t != NULL && t->pgdir != NULL && t->status != TASK_HANGING
+              && (t == cur || t->parent_pid == cur->pid)
+              && (pgid == pid || signal_send_group(pgid, 0));
+    if (ok) {
+        t->pgid = pgid;
+    }
+    set_intr_status(old);
+    return ok ? 0 : -1;
+}
+
+int32_t sys_getpgid(int32_t pid) {
+    INTR_STATUS old = close_intr();
+    struct task_struct* t = pid == 0 ? running_thread() : pid2thread(pid);
+    int32_t pgid = t != NULL && t->pgdir != NULL ? t->pgid : -1;
+    set_intr_status(old);
+    return pgid;
 }
 
 /* Wait for a signal that runs a handler (or ends the process). */

@@ -17,8 +17,11 @@ Steps are given in order on the command line:
   -c CMD     type CMD at the shell prompt and wait for the next prompt
   -k KEY     press one QEMU key (e.g. ctrl-l) and wait for the next prompt
   -K KEY     press one QEMU key without waiting (e.g. backspace mid-line)
-  -e REGEX   the output of the previous -c (or the boot log, if no -c came
-             before it) must match REGEX (re.MULTILINE)
+  -C CMD     type CMD and Enter without waiting for a prompt (a command that
+             keeps running, e.g. for job control)
+  -w REGEX   wait until the output from here on matches REGEX
+  -e REGEX   the output of the previous -c, -k or -w (or the boot log, if
+             none came before it) must match REGEX (re.MULTILINE)
   -n REGEX   ... must NOT match REGEX
 
 Example:
@@ -175,6 +178,24 @@ class Session:
                               + self.buf[-800:])
             self._pump(min(remaining, 0.2))
 
+    def wait_for_re(self, regex):
+        """Return the output from the current position to the end of the
+        first match of `regex`."""
+        pattern = re.compile(regex, re.MULTILINE)
+        deadline = time.monotonic() + self.timeout
+        while True:
+            self._check_failures()
+            m = pattern.search(self.buf, self.pos)
+            if m:
+                out = self.buf[self.pos:m.end()]
+                self.pos = m.end()
+                return out
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise Failure(f"timed out waiting for /{regex}/; last output:\n"
+                              + self.buf[-800:])
+            self._pump(min(remaining, 0.2))
+
     def wait_for_boot(self):
         """Wait until the kernel has finished initialising and shows a prompt.
 
@@ -246,6 +267,10 @@ def main():
     p.add_argument("-k", "--key", action=StepAction, dest="steps", help="QEMU key to press")
     p.add_argument("-K", "--key-nowait", action=StepAction, dest="steps",
                    help="QEMU key to press without waiting for a prompt")
+    p.add_argument("-C", "--cmd-nowait", action=StepAction, dest="steps",
+                   help="shell command to type without waiting for a prompt")
+    p.add_argument("-w", "--wait", action=StepAction, dest="steps",
+                   help="regex to wait for in the output")
     p.add_argument("-e", "--expect", action=StepAction, dest="steps", help="regex the output must match")
     p.add_argument("-n", "--not-expect", action=StepAction, dest="steps", help="regex the output must not match")
     args = p.parse_args()
@@ -259,6 +284,15 @@ def main():
         for kind, value in args.steps or []:
             if kind in ("-K", "--key-nowait"):
                 session.press(value, wait=False)
+                continue
+            if kind in ("-C", "--cmd-nowait"):
+                session.type_line(value)
+                print(f"[cmd&] {value}")
+                continue
+            if kind in ("-w", "--wait"):
+                label = f"wait /{value}/"
+                output = session.wait_for_re(value)
+                print(f"[wait] /{value}/")
                 continue
             if kind in ("-c", "--cmd", "-k", "--key"):
                 label = value

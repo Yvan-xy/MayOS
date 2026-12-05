@@ -44,6 +44,10 @@ typedef enum _SYSCALL_NR {
     SYS_SIGRETURN,  // only from a signal handler's return (the user library's restorer)
     SYS_PAUSE,
     SYS_GETPPID,
+    SYS_SETPGID,
+    SYS_GETPGID,
+    SYS_TCSETPGRP,
+    SYS_TCGETPGRP,
     SYSCALL_COUNT
 } SYSCALL_NR;
 

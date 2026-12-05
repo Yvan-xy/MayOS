@@ -119,7 +119,8 @@ The numbers are in `src/include/common/mayos/syscall.h` and the user-side wrappe
 `src/user/include/unistd.h`, `signal.h` and `dirent.h`: getpid, getppid, fork, waitpid,
 execv, exit, ps, brk/sbrk, open, close, read, write, lseek, pipe, dup2, unlink, stat,
 mkdir, rmdir, chdir, getcwd, opendir, readdir, rewinddir, closedir, putchar, clear,
-msleep, uptime, alarm, kill, sigaction, sigprocmask, sigreturn, pause. Every syscall takes up to three
+msleep, uptime, alarm, kill, sigaction, sigprocmask, sigreturn, pause, setpgid, getpgid,
+tcsetpgrp, tcgetpgrp. Every syscall takes up to three
 register-sized arguments: on x86 the number goes in `eax` and the arguments in `ebx`,
 `ecx`, `edx` (`int $0x80`); on aarch64 the number in `x8` and the arguments in
 `x0`-`x2` (`svc #0`). `malloc`/`free` are in the user library, on top of `sbrk`.
@@ -141,6 +142,12 @@ faults is killed by SIGSEGV, SIGILL, SIGFPE or SIGBUS; writing to a pipe nobody 
 sends SIGPIPE; `alarm` sends SIGALRM. `waitpid` reports how a child ended or stopped,
 encoded as on Linux (`WIFEXITED`, `WTERMSIG`, ... in `<mayos/wait.h>`).
 
+Processes belong to process groups (`setpgid`; a child starts in its parent's), and
+`kill(-pgid, sig)` signals a whole group. The console has a foreground group
+(`tcsetpgrp`): Ctrl-C, Ctrl-Z and Ctrl-\ send it SIGINT, SIGTSTP and SIGQUIT, and a
+process of another group that reads the console gets SIGTTIN, which stops it until it
+is continued (if it ignores SIGTTIN, the read fails).
+
 ### How to write user program for MayOS
 
 Each directory `src/user/<name>/` is a program: `make user` compiles its `.c` files, links
@@ -154,6 +161,13 @@ The first process is `/bin/init` (`src/user/init`), which runs the shell `/bin/s
 redirects them with `<`, `>` and `>>`, e.g. `ls / | cat > /list`; builtins work in
 pipelines too. `cat` with no file copies its input, and Ctrl-D ends input typed at the
 console. `sleep 2` (or `sleep 0.5`) waits that many seconds.
+
+The shell does job control: each command line runs in a process group of its own, a
+job. Ctrl-C interrupts the job in the foreground and Ctrl-Z stops it; a line ending in
+`&` runs in the background. `jobs` lists the jobs, `fg %N` and `bg %N` continue job N
+in the foreground or background (the newest one, marked `+`, without `%N`), and
+`kill [-SIG] %N|pid` signals one (`kill -l` lists the signals). Before each prompt the
+shell says which background jobs have ended or stopped.
 
 Programs see the headers in `src/user/include` (`stdio.h`, `stdlib.h`, `string.h`,
 `unistd.h`, `signal.h`, `dirent.h`, `assert.h`) and `src/include/common`, which the kernel

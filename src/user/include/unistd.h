@@ -18,6 +18,13 @@ int32_t fork(void);                     // child's pid to the parent, 0 to the c
  * ready. -1 if there's no such child, or a signal handler ran. */
 int32_t waitpid(int32_t pid, int32_t* status, uint32_t options);
 int32_t wait(int32_t* status);          // waitpid(-1, status, 0)
+
+// process groups, for job control
+int32_t setpgid(int32_t pid, int32_t pgid);    // pid (0: me, or a child) into group pgid (0: its pid)
+int32_t getpgid(int32_t pid);                  // 0: me
+int32_t getpgrp(void);
+int32_t tcsetpgrp(int32_t fd, int32_t pgid);   // the console's foreground group (fd open on it)
+int32_t tcgetpgrp(int32_t fd);                 // ... 0 if none; -1 if fd isn't the console
 int32_t execv(const char* path, const char* argv[]);   // returns only on error
 void ps(void);
 
