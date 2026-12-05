@@ -6,6 +6,7 @@
 #include <arch/regs.h>
 #include <arch/board.h>
 #include <kernel/mmu.h>
+#include <kernel/signal.h>
 #include <kernel/interrupt.h>
 
 #define GICD_CTLR           0x000
@@ -68,16 +69,19 @@ void irq_register(uint32_t irq, irq_handler_fn* handler) {
 /* The IRQ exception (entry.S), interrupts masked. Acknowledge first: the
  * handler may switch threads and not come back here for a long time, so
  * it must silence its device before it does. */
-void irq_dispatch(struct regs* r UNUSED) {
+void irq_dispatch(struct regs* r) {
     for (;;) {
         uint32_t iar = reg_read(gicc, GICC_IAR);
         uint32_t irq = iar & 0x3ff;
         if (irq >= SPURIOUS) {
-            return;
+            break;
         }
         reg_write(gicc, GICC_EOIR, iar);
         if (handlers[irq]) {
             handlers[irq](irq);
         }
+    }
+    if ((r->spsr & SPSR_MODE_MASK) == SPSR_EL0T) {
+        signal_deliver(r, false);   // e.g. Ctrl-C, or a signal sent while it was preempted
     }
 }

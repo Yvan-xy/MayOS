@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
+#include <signal.h>
 
 #define SHELL "/bin/sh"
 
@@ -28,8 +29,13 @@ int main(void) {
             int32_t status;
             int32_t child_pid = wait(&status);
             if (child_pid == shell_pid) {
-                printf("init: shell (pid %d) exited with status %d, starting a new one\n",
-                       child_pid, status);
+                if (WIFSIGNALED(status)) {
+                    printf("init: shell (pid %d) killed by SIG%s, starting a new one\n",
+                           child_pid, signame(WTERMSIG(status)));
+                } else {
+                    printf("init: shell (pid %d) exited with status %d, starting a new one\n",
+                           child_pid, (int8_t)WEXITSTATUS(status));
+                }
                 break;
             }
             if (child_pid == -1) {      // no children: can't happen while the shell lives

@@ -31,6 +31,9 @@ void switch_to(struct task_struct* cur, struct task_struct* next);
 void arch_init_thread_stack(struct task_struct* t, thread_entry* entry,
                             thread_func* function, void* arg);
 
+/* t's trap frame, where its user registers are while it is in the kernel. */
+struct regs* arch_user_regs(struct task_struct* t);
+
 /* Set up t's trap frame for its first entry into user mode (user mode,
  * interrupts on); arch_return_to_user fills in where to go. */
 void arch_init_user_frame(struct task_struct* t);

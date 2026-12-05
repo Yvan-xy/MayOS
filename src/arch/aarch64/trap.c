@@ -9,12 +9,14 @@
 #include <kernel/memory.h>
 #include <kernel/syscall.h>
 #include <kernel/interrupt.h>
+#include <mayos/syscall.h>
 
 // ESR_EL1.EC: the exception class
 #define EC_UNKNOWN      0x00
 #define EC_FP           0x07    // FP/SIMD use while CPACR_EL1 traps it
 #define EC_SVE          0x19    // SVE use: we don't enable it
 #define EC_SVC64        0x15
+#define EC_FP_EXC       0x2c    // a trapped FP exception
 #define EC_IABT_LOW     0x20
 #define EC_IABT_CUR     0x21
 #define EC_PC_ALIGN     0x22
@@ -37,20 +39,38 @@ static const char* ec_name(uint32_t ec) {
     case EC_DABT_CUR: return "Data Abort";
     case EC_SP_ALIGN: return "SP Alignment Fault";
     case EC_BRK:      return "Breakpoint";
+    case EC_FP_EXC:   return "FP Exception";
     default:          return "Exception";
     }
 }
 
+// the signal that kills a program for exception class ec
+static int ec_signal(uint32_t ec) {
+    switch (ec) {
+    case EC_IABT_LOW:
+    case EC_DABT_LOW: return SIGSEGV;
+    case EC_PC_ALIGN:
+    case EC_SP_ALIGN: return SIGBUS;
+    case EC_BRK:      return SIGTRAP;
+    case EC_FP_EXC:   return SIGFPE;
+    default:          return SIGILL;
+    }
+}
+
 /* From a user program: a syscall (svc #0: number in x8, arguments in
- * x0-x2, result in x0), or a fault that kills it, like a crashing program
- * on any other OS. */
+ * x0-x2, result in x0), or a fault that kills it by a signal, like a
+ * crashing program on any other OS. */
 void el0_sync_handler(struct regs* r) {
     uint64_t esr = read_sysreg(esr_el1);
     uint32_t ec = esr >> 26;
     if (ec == EC_SVC64) {
+        uint64_t nr = r->x[8];
+        r->orig_x0 = r->x[0];   // for restarting it
         arch_intr_enable();
-        r->x[0] = syscall_dispatch(r->x[8], r->x[0], r->x[1], r->x[2]);
+        intptr_t result = syscall_dispatch(nr, r->x[0], r->x[1], r->x[2]);
         arch_intr_disable();    // exception_return must not be interrupted
+        r->x[0] = result;
+        signal_deliver(r, nr != SYS_SIGRETURN);     // sigreturn's "result" is a restored x0
         return;
     }
 
@@ -61,6 +81,7 @@ void el0_sync_handler(struct regs* r) {
         bool handled = user_page_fault(far, write);
         arch_intr_disable();
         if (handled) {
+            signal_deliver(r, false);
             return;     // eret retries the instruction
         }
     }
@@ -68,8 +89,8 @@ void el0_sync_handler(struct regs* r) {
     struct task_struct* cur = running_thread();
     printk("\n[kernel] %s (pid %d) killed: %s at pc=%p, esr=0x%x, far=%p\n",
            cur->name, cur->pid, ec_name(ec), (void*)r->elr, (uint32_t)esr, (void*)far);
-    arch_intr_enable();     // sys_exit runs in process context, like a syscall
-    sys_exit(-1);
+    arch_intr_enable();     // exiting runs in process context, like a syscall
+    exit_process(EXIT_SIGNALED(ec_signal(ec)));
 }
 
 static void dump(struct regs* r, const char* what) {

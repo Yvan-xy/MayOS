@@ -12,6 +12,7 @@
  * Functions:
  *   kernel/mmu.h        page tables
  *   kernel/context.h    thread stacks, trap frames, switch_to
+ *   kernel/signal.h     signal frames, restarting a syscall
  *   kernel/interrupt.h  irq_register
  *   below               start-up
  * And src/arch/<arch>/arch.mk for the build (see the top Makefile), and
@@ -20,6 +21,10 @@
  * Boot: the arch's entry code sets up the direct map and the console
  * outputs, fills in boot_info and calls kernel_main().
  */
+
+/* Its trap paths call syscall_dispatch for a syscall, user_page_fault for
+ * a page fault from user mode, and signal_deliver on the way back to user
+ * mode. */
 
 /* CPU tables, exception vectors and the interrupt controller. Runs first in
  * kernel_main, with interrupts off; it can't allocate memory. */

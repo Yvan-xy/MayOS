@@ -145,6 +145,7 @@ void init_thread(struct task_struct* pthread, char* name, int prio) {
     }
     pthread->cwd_inode_number = 0;
     pthread->parent_pid = -1;   // fork sets the real parent
+    pthread->pgid = pthread->pid;   // a group of its own; children inherit it
     pthread->stack_magic = STACK_MAGIC;
 }
 
@@ -302,7 +303,10 @@ void thread_unblock(struct task_struct* pthread) {
 
     /* Check if current status is blocked. */
     enum task_status cur_status = pthread->status;
-    ASSERT((cur_status == TASK_BLOCKED) || (cur_status == TASK_HANGING) || (cur_status == TASK_WAITING));
+    ASSERT((cur_status == TASK_BLOCKED) || (cur_status == TASK_HANGING) || (cur_status == TASK_WAITING)
+           || (cur_status == TASK_STOPPED));
+    pthread->interruptible = false;     // whoever woke it took it off its queue
+    pthread->wait_queue = NULL;
 
     if (cur_status != TASK_READY) {
         /* The blocked thread shouldn't be in the ready list. */
@@ -316,6 +320,29 @@ void thread_unblock(struct task_struct* pthread) {
         pthread->status = TASK_READY;   // Update its status to TASK_READY.
     }
     set_intr_status(intr_status);   // Recover the interrupt status.
+}
+
+bool thread_wait(list* queue, enum task_status status) {
+    ASSERT(get_intr_status() == INTR_OFF);
+    struct task_struct* cur = running_thread();
+    if (signal_pending(cur)) {
+        return false;
+    }
+    if (queue != NULL) {
+        list_append(queue, &cur->general_tag);
+    }
+    cur->wait_queue = queue;
+    cur->interruptible = true;
+    thread_block(status);
+    return !signal_pending(cur);
+}
+
+void thread_wake_all(list* queue) {
+    INTR_STATUS old = close_intr();
+    while (!list_empty(queue)) {
+        thread_unblock(elem2entry(struct task_struct, general_tag, list_pop(queue)));
+    }
+    set_intr_status(old);
 }
 
 // yield thread, release CPU and switch to other thread
@@ -352,6 +379,7 @@ static char* ps_int_column(char* out, int32_t value) {
 static const char* const task_states[] = {
     [TASK_RUNNING] = "RUNNING", [TASK_READY] = "READY", [TASK_BLOCKED] = "BLOCKED",
     [TASK_WAITING] = "WAITING", [TASK_HANGING] = "HANGING", [TASK_DIED] = "DIED",
+    [TASK_STOPPED] = "STOPPED",
 };
 
 struct ps_buf {

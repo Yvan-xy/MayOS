@@ -1,10 +1,9 @@
 #include <fs/fs.h>
 #include <lib/debug.h>
+#include <mayos/wait.h>
 #include <kernel/exit.h>
 #include <kernel/memory.h>
 #include <kernel/interrupt.h>
-
-#define INIT_PID 1
 
 
 /* Free user's resource: memory (the top-level page table goes when the
@@ -23,75 +22,88 @@ static void release_prog_resource(struct task_struct* release_thread) {
     }
 }
 
-/* list_traversal's callback function. */
-static bool find_child(list_elem* pelem, intptr_t ppid) {
-    struct task_struct* pthread =
-        elem2entry(struct task_struct, all_list_tag, pelem);
-    if (pthread->parent_pid == ppid) {
-        return true;
-    }
-    return false;
-}
-
-/* list_traversal's callback function. */
+/* Hand the exiting process's children to init. A stopped one would never
+ * be continued: like an orphaned stopped process group on Unix, it gets
+ * SIGHUP and SIGCONT. */
 static bool init_adopt_a_child(list_elem* pelem, intptr_t pid) {
     struct task_struct* pthread =
         elem2entry(struct task_struct, all_list_tag, pelem);
     if (pthread->parent_pid == pid) {
         pthread->parent_pid = INIT_PID;
+        if (pthread->status == TASK_STOPPED) {
+            signal_send(pthread, SIGHUP);
+            signal_send(pthread, SIGCONT);
+        }
     }
     return false;
 }
 
-static bool find_hanging_child(list_elem* pelem, intptr_t ppid) {
-    struct task_struct* pthread =
-        elem2entry(struct task_struct, all_list_tag, pelem);
+struct wait_query {
+    pid_t parent;
+    int32_t pid;            // waitpid's
+    int32_t pgid;           // the group it means, if pid is 0 or < -1
+    bool untraced;
+    bool any;               // out: some child matches
+    struct task_struct* ready;      // out: one to report
+};
 
-    if (pthread->parent_pid == ppid && pthread->status == TASK_HANGING) {
+static bool wait_check(list_elem* pelem, intptr_t arg) {
+    struct wait_query* q = (struct wait_query*)arg;
+    struct task_struct* t = elem2entry(struct task_struct, all_list_tag, pelem);
+    if (t->parent_pid != q->parent
+            || (q->pid > 0 && t->pid != q->pid)
+            || ((q->pid == 0 || q->pid < -1) && t->pgid != q->pgid)) {
+        return false;
+    }
+    q->any = true;
+    if (t->status == TASK_HANGING
+            || (q->untraced && t->status == TASK_STOPPED && !t->stop_reported)) {
+        q->ready = t;
         return true;
     }
     return false;
 }
 
-/* Wait for any child to exit, store its exit status, reap it and return its
- * pid. Return -1 if there are no children.
- *
- * Interrupts stay off from the check to thread_block: otherwise a child
- * could exit in between, see that we aren't waiting yet, and never wake us.
- */
-int32_t sys_wait(int32_t* status) {
-    struct task_struct* parent_thread = running_thread();
+/* Interrupts stay off from the check to the block: otherwise a child
+ * could exit in between, see that we aren't waiting yet, and never wake
+ * us. */
+int32_t sys_waitpid(int32_t pid, int32_t* status, uint32_t options) {
+    if (options & ~(WNOHANG | WUNTRACED)) {
+        return -1;
+    }
+    struct task_struct* cur = running_thread();
+    struct wait_query q = {cur->pid, pid, pid == 0 ? cur->pgid : -pid, options & WUNTRACED};
     INTR_STATUS old_status = close_intr();
-
-    while(1) {
-        list_elem* child_elem =
-            list_traversal(&thread_all_list, find_hanging_child, parent_thread->pid);
-
-        if (child_elem != NULL) {
-            struct task_struct* child_thread =
-                elem2entry(struct task_struct, all_list_tag, child_elem);
-            if (status != NULL) {
-                *status = child_thread->exit_status;
+    while (1) {
+        q.any = false;
+        q.ready = NULL;
+        list_traversal(&thread_all_list, wait_check, (intptr_t)&q);
+        if (q.ready != NULL) {
+            struct task_struct* child = q.ready;
+            pid_t child_pid = child->pid;
+            if (child->status == TASK_STOPPED) {
+                child->stop_reported = true;
+                if (status != NULL) {
+                    *status = (child->stop_sig << 8) | 0x7f;
+                }
+            } else {
+                if (status != NULL) {
+                    *status = child->exit_status;
+                }
+                thread_exit(child, false);      // its PCB and pid go
             }
-
-            /* Get pid before PCB is collected. */
-            uint16_t child_pid = child_thread->pid;
-
-            thread_exit(child_thread, false);
             set_intr_status(old_status);
             return child_pid;
         }
-
-        /* Check if has child process. */
-        child_elem = list_traversal(&thread_all_list, find_child, parent_thread->pid);
-        if (child_elem == NULL) {   // Return false if has no process
+        if (!q.any || (options & WNOHANG)) {
             set_intr_status(old_status);
-            return -1;
+            return q.any ? 0 : -1;
         }
-
-        /* Block itself before the child process exit. */
-        /* The child process will wake up it. */
-        thread_block(TASK_WAITING);
+        /* The child wakes us when it exits or stops; a signal may too. */
+        if (!thread_wait(NULL, TASK_WAITING)) {
+            set_intr_status(old_status);
+            return ERESTART;
+        }
     }
 }
 
@@ -101,11 +113,11 @@ static void wake_if_waiting(struct task_struct* pthread) {
     }
 }
 
-void sys_exit(int32_t status) {
+void exit_process(int32_t status) {
     struct task_struct* child_thread = running_thread();
     child_thread->exit_status = status;
     if (child_thread->pid == INIT_PID) {
-        PANIC("sys_exit: init exited");
+        PANIC("exit_process: init exited");
     }
 
     /* Release all resource. */
@@ -114,15 +126,24 @@ void sys_exit(int32_t status) {
     /* From here until we stop running, a parent must not see us half-way:
      * waking it and becoming HANGING happen together. */
     close_intr();
+    child_thread->alarm_set = false;
 
     /* Adopt all child process to init process, and let init reap the ones
      * that have already exited. */
     list_traversal(&thread_all_list, init_adopt_a_child, child_thread->pid);
     wake_if_waiting(pid2thread(INIT_PID));
 
-    /* Wake up parent if it is waiting. */
-    wake_if_waiting(pid2thread(child_thread->parent_pid));
+    /* Tell the parent, and wake it if it is waiting. */
+    struct task_struct* parent = pid2thread(child_thread->parent_pid);
+    if (parent != NULL) {
+        signal_send(parent, SIGCHLD);
+        wake_if_waiting(parent);
+    }
 
     thread_block(TASK_HANGING);
-    PANIC("sys_exit: a dead process was scheduled");
+    PANIC("exit_process: a dead process was scheduled");
+}
+
+void sys_exit(int32_t code) {
+    exit_process(EXIT_NORMAL(code));
 }

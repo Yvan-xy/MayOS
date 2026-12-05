@@ -15,6 +15,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <signal.h>
 #include <assert.h>
 
 #define cmd_len    128
@@ -395,7 +396,11 @@ static void run_pipeline(int32_t n) {
             dprintf(2, "sh: wait failed\n");
             break;
         }
-        printf("child_pid %d, status: %d\n", child_pid, status);
+        if (WIFSIGNALED(status)) {
+            printf("child_pid %d, %s\n", child_pid, strsignal(WTERMSIG(status)));
+        } else {
+            printf("child_pid %d, status: %d\n", child_pid, (int8_t)WEXITSTATUS(status));
+        }
     }
 }
 

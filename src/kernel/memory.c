@@ -495,8 +495,6 @@ static enum fault_result fault_result(struct task_struct* cur, uintptr_t addr, b
     return user_page_unshare(cur, page) ? FAULT_HANDLED : FAULT_NO_MEMORY;
 }
 
-#define INIT_PID 1
-
 bool user_page_fault(uintptr_t addr, bool write) {
     struct task_struct* cur = running_thread();
     switch (fault_result(cur, addr, write)) {
@@ -512,7 +510,7 @@ bool user_page_fault(uintptr_t addr, bool write) {
         }
         printk("\n[kernel] %s (pid %d) killed: out of memory at %p\n",
                cur->name, cur->pid, (void*)addr);
-        sys_exit(-1);
+        exit_process(EXIT_SIGNALED(SIGKILL));
     default:
         return false;
     }

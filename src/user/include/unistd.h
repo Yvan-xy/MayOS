@@ -6,18 +6,27 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <mayos/fs.h>
+#include <mayos/wait.h>
 
 // processes
 uint32_t getpid(void);
+uint32_t getppid(void);
 int32_t fork(void);                     // child's pid to the parent, 0 to the child, -1 on error
-int32_t wait(int32_t* status);          // reap any child, -1 if there are none
+/* Wait for a child to end (or stop, with WUNTRACED) and give its pid; the
+ * status says how (<mayos/wait.h>). pid: > 0 that child, -1 any, 0 one in
+ * the caller's group, < -1 one in group -pid. With WNOHANG, 0 if none is
+ * ready. -1 if there's no such child, or a signal handler ran. */
+int32_t waitpid(int32_t pid, int32_t* status, uint32_t options);
+int32_t wait(int32_t* status);          // waitpid(-1, status, 0)
 int32_t execv(const char* path, const char* argv[]);   // returns only on error
 void ps(void);
 
 // time
-int32_t msleep(uint32_t ms);            // sleep ms milliseconds: 0
-uint32_t sleep(uint32_t seconds);       // ... seconds: 0
+int32_t msleep(uint32_t ms);            // sleep ms milliseconds: 0, or the ms left if a signal came
+uint32_t sleep(uint32_t seconds);       // ... seconds: 0, or the seconds left
 uint32_t uptime(void);                  // milliseconds since boot
+uint32_t alarm(uint32_t seconds);       // SIGALRM then (0: cancel); the old alarm's seconds left
+int32_t pause(void);                    // wait for a signal that runs a handler: -1
 
 // files
 int32_t open(const char* pathname, uint8_t flags);

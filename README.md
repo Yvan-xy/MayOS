@@ -81,13 +81,14 @@ your own scenarios.
 
 ### Source layout
 
-* `src/kernel/`: threads and scheduling, processes, fork/exec/exit, physical memory
-  and `kmalloc`, the timer tick, the syscall boundary (`syscall.c`).
-  `src/include/kernel/arch.h`, `mmu.h` and `context.h` list what an architecture
-  must provide.
+* `src/kernel/`: threads and scheduling, processes, fork/exec/exit, signals, physical
+  memory and `kmalloc`, the timer tick and sleeping, the syscall boundary (`syscall.c`).
+  `src/include/kernel/arch.h`, `mmu.h`, `context.h` and `signal.h` list what an
+  architecture must provide.
 * `src/arch/<arch>/`: everything specific to a CPU and its board: entry, traps and
   interrupt controller, page tables (`paging.c` / `mmu.c`), thread stacks and trap
-  frames (`context.c`), the memory map (`include/arch/layout.h`), the linker script,
+  frames (`context.c`), signal frames (`signal.c`), the memory map
+  (`include/arch/layout.h`), the linker script,
   and `arch.mk`, the build settings (toolchain, drivers, boot image, QEMU command).
   * `x86/`: i386, with the BIOS boot loader in `x86/boot/` (real mode to protected
     mode, paging, loads the kernel), GDT/TSS/IDT, the 8259 PIC.
@@ -106,8 +107,8 @@ your own scenarios.
 * `src/common/`, `src/include/common/`: code and headers shared by the kernel and user
   programs, including the syscall ABI (`<mayos/*.h>`).
 * `src/user/`: the user library (`lib/`, `include/`), one directory per program, and
-  `arch/<arch>/` for what differs: `crt0`, the syscall instruction
-  (`syscall_arch.h`), and the addresses systest probes.
+  `arch/<arch>/` for what differs: `crt0`, the syscall instruction and the code signal
+  handlers return to (`syscall_arch.h`), and what systest probes (`arch_test.h`).
 
 To add an architecture, add `src/arch/<arch>/` (with its `arch.mk`) and
 `src/user/arch/<arch>/`, implementing the interfaces in `src/include/kernel/arch.h`.
@@ -115,9 +116,10 @@ To add an architecture, add `src/arch/<arch>/` (with its `arch.mk`) and
 ### Syscalls
 
 The numbers are in `src/include/common/mayos/syscall.h` and the user-side wrappers in
-`src/user/include/unistd.h` and `dirent.h`: getpid, fork, wait, execv, exit, ps, brk/sbrk,
-open, close, read, write, lseek, pipe, dup2, unlink, stat, mkdir, rmdir, chdir, getcwd,
-opendir, readdir, rewinddir, closedir, putchar, clear, msleep, uptime. Every syscall takes up to three
+`src/user/include/unistd.h`, `signal.h` and `dirent.h`: getpid, getppid, fork, waitpid,
+execv, exit, ps, brk/sbrk, open, close, read, write, lseek, pipe, dup2, unlink, stat,
+mkdir, rmdir, chdir, getcwd, opendir, readdir, rewinddir, closedir, putchar, clear,
+msleep, uptime, alarm, kill, sigaction, sigprocmask, sigreturn, pause. Every syscall takes up to three
 register-sized arguments: on x86 the number goes in `eax` and the arguments in `ebx`,
 `ecx`, `edx` (`int $0x80`); on aarch64 the number in `x8` and the arguments in
 `x0`-`x2` (`svc #0`). `malloc`/`free` are in the user library, on top of `sbrk`.
@@ -125,6 +127,19 @@ register-sized arguments: on x86 the number goes in `eax` and the arguments in `
 memory. `msleep` sleeps a number of milliseconds (the user library's `sleep` takes
 seconds) and `uptime` gives the milliseconds since boot, both counted in timer ticks
 (1000 a second).
+
+Signals work as on Unix, with Linux's numbers (`<mayos/signal.h>`): `kill` sends one,
+`sigaction` (or `signal`) installs a handler, `sigprocmask` blocks some. A signal's
+default action terminates, stops or ignores the process; SIGKILL and SIGSTOP can't be
+caught or blocked, and SIGCONT continues a stopped process. The kernel acts on pending
+signals whenever a process returns to user mode, so a signal reaches even a program
+spinning in a loop, and wakes one blocked in `read`, `waitpid`, `msleep` or `pause`: the
+syscall then fails, or with `SA_RESTART` (which `signal` sets) starts over. A handler
+runs on a frame the kernel pushes on the user stack, with the interrupted registers and
+FP state; it returns into the user library, which calls `sigreturn`. A program that
+faults is killed by SIGSEGV, SIGILL, SIGFPE or SIGBUS; writing to a pipe nobody reads
+sends SIGPIPE; `alarm` sends SIGALRM. `waitpid` reports how a child ended or stopped,
+encoded as on Linux (`WIFEXITED`, `WTERMSIG`, ... in `<mayos/wait.h>`).
 
 ### How to write user program for MayOS
 
@@ -141,8 +156,9 @@ pipelines too. `cat` with no file copies its input, and Ctrl-D ends input typed 
 console. `sleep 2` (or `sleep 0.5`) waits that many seconds.
 
 Programs see the headers in `src/user/include` (`stdio.h`, `stdlib.h`, `string.h`,
-`unistd.h`, `dirent.h`, `assert.h`) and `src/include/common`, which the kernel shares:
-freestanding C headers and the syscall ABI (`<mayos/syscall.h>`, `<mayos/fs.h>`). They
+`unistd.h`, `signal.h`, `dirent.h`, `assert.h`) and `src/include/common`, which the kernel
+shares: freestanding C headers and the syscall ABI (`<mayos/syscall.h>`, `<mayos/fs.h>`,
+`<mayos/signal.h>`, `<mayos/wait.h>`). They
 never include kernel headers. The console understands ANSI colour codes
 (`printf("\033[32mgreen\033[0m")`). Programs may use floating point and SIMD: the
 kernel saves those registers when it switches threads (x87/SSE with `fxsave` on x86,

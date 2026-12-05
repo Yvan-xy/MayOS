@@ -209,18 +209,19 @@ int32_t sys_execv(const char* path, const char* argv[]) {
     }
     if (entry_point == LOAD_BROKEN) {
         kfree(kbuf);
-        sys_exit(-1);
+        exit_process(EXIT_SIGNALED(SIGKILL));    // the old program is gone
     }
 
     struct task_struct* cur = running_thread();
     strcpy(cur->name, name);
+    signal_exec(cur);
 
     /* Fresh stack: map and zero it, and put argv at its top. */
     uintptr_t page;
     for (page = USER_STACK_BOTTOM; page < USER_STACK_TOP; page += PG_SIZE) {
         if (!user_page_present(cur, page) && !user_page_add(cur, page)) {
             kfree(kbuf);
-            sys_exit(-1);
+            exit_process(EXIT_SIGNALED(SIGKILL));
         }
     }
     memset((void*)USER_STACK_BOTTOM, 0, USER_STACK_TOP - USER_STACK_BOTTOM);

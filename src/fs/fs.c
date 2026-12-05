@@ -534,7 +534,11 @@ static int32_t console_read( char* buf, uint32_t count ) {
         console_eof_pending = false;
         return 0;
     }
-    char c = tty_getchar();
+    int32_t got = tty_getchar();
+    if ( got < 0 ) {
+        return got;     // ERESTART
+    }
+    char c = got;
     if ( c == TTY_CTRL( 'd' ) ) {
         return 0;
     }

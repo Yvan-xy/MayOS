@@ -1,11 +1,19 @@
+/* Console input: what the input drivers' interrupt handlers type, until
+ * console reads take it. */
+#include <system.h>
 #include <dev/tty.h>
-#include <dev/ioqueue.h>
+#include <lib/list.h>
+#include <kernel/thread.h>
 #include <kernel/interrupt.h>
 
-static ioqueue tty_buf;
+#define TTY_BUF_SIZE 256
+
+static char buf[TTY_BUF_SIZE];
+static uint32_t head, tail, count;  // where the next char goes, comes from; how many
+static list readers;                // waiting for input
 
 void tty_init(void) {
-    ioqueue_init(&tty_buf);
+    list_init(&readers);
 }
 
 void tty_input(char c) {
@@ -14,20 +22,41 @@ void tty_input(char c) {
     } else if (c == '\r') {    // ... and CR for Enter: programs read lines ending in \n
         c = '\n';
     }
-    if (!is_full(&tty_buf)) {
-        ioq_putchar(&tty_buf, c);
+    if (count == TTY_BUF_SIZE) {
+        return;     // dropped
     }
+    buf[head] = c;
+    head = (head + 1) % TTY_BUF_SIZE;
+    count++;
+    thread_wake_all(&readers);
 }
 
-char tty_getchar(void) {
-    return ioq_getchar(&tty_buf);
+// one char, interrupts off
+static char take(void) {
+    char c = buf[tail];
+    tail = (tail + 1) % TTY_BUF_SIZE;
+    count--;
+    return c;
+}
+
+int32_t tty_getchar(void) {
+    INTR_STATUS old = close_intr();
+    while (count == 0) {
+        if (!thread_wait(&readers, TASK_BLOCKED)) {
+            set_intr_status(old);
+            return ERESTART;
+        }
+    }
+    char c = take();
+    set_intr_status(old);
+    return (uint8_t)c;
 }
 
 bool tty_poll(char* c) {
     INTR_STATUS old = close_intr();     // nothing can take it in between
-    bool any = !is_empty(&tty_buf);
+    bool any = count > 0;
     if (any) {
-        *c = ioq_getchar(&tty_buf);
+        *c = take();
     }
     set_intr_status(old);
     return any;

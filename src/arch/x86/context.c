@@ -49,7 +49,7 @@ static struct fx_area* fx_below(struct thread_stack* ts) {
 }
 
 // t's trap frame, at the top of its kernel stack
-static struct regs* trap_frame(struct task_struct* t) {
+struct regs* arch_user_regs(struct task_struct* t) {
     return (struct regs*)((uintptr_t)t + KSTACK_SIZE - sizeof(struct regs));
 }
 
@@ -63,7 +63,7 @@ void arch_init_thread_stack(struct task_struct* t, thread_entry* entry,
                             thread_func* function, void* arg) {
     /* Below the trap frame, which stays reserved: a user process enters
      * ring 3 through it (and the CPU builds it on every trap). */
-    t->self_kstack = (void*)((uintptr_t)trap_frame(t) - sizeof(struct thread_stack));
+    t->self_kstack = (void*)((uintptr_t)arch_user_regs(t) - sizeof(struct thread_stack));
 
     struct thread_stack* ts = (struct thread_stack*)t->self_kstack;
     ts->ebp = ts->ebx = ts->edi = ts->esi = 0;
@@ -78,7 +78,7 @@ void arch_init_thread_stack(struct task_struct* t, thread_entry* entry,
 }
 
 void arch_init_user_frame(struct task_struct* t) {
-    struct regs* frame = trap_frame(t);
+    struct regs* frame = arch_user_regs(t);
     memset(frame, 0, sizeof(*frame));
     frame->gs = 0;
     frame->ds = frame->es = frame->fs = SELECTOR_U_DATA;
@@ -89,7 +89,7 @@ void arch_init_user_frame(struct task_struct* t) {
 
 void arch_return_to_user(struct task_struct* t, uintptr_t entry, uintptr_t user_sp,
                          uintptr_t argc, uintptr_t argv) {
-    struct regs* frame = trap_frame(t);
+    struct regs* frame = arch_user_regs(t);
     frame->eax = frame->edx = 0;
     frame->esi = frame->edi = frame->ebp = 0;
     frame->ebx = argv;      // crt0 passes ebx/ecx to main as argv/argc
@@ -103,7 +103,7 @@ void arch_return_to_user(struct task_struct* t, uintptr_t entry, uintptr_t user_
 }
 
 void arch_init_fork_child(struct task_struct* child) {
-    struct regs* frame = trap_frame(child);
+    struct regs* frame = arch_user_regs(child);
     frame->eax = 0;     // fork() returns 0 in the child
 
     /* switch_to pops ebp, ebx, edi, esi (zeros: intr_exit restores the real

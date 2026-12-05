@@ -161,37 +161,30 @@ intr_exit:
     iret
 
 
-extern syscall_dispatch
+; int 0x80. The frame's err_code is the syscall number (eax), which stays
+; there for restarting the syscall (signal.c).
+extern x86_syscall
 global _syscall
 _syscall:
-    push 0
+    push eax
     push 0x80
-    jmp syscall_stub
-
-syscall_stub:
     pusha
     push ds
     push es
     push fs
     push gs
 
-    ; syscall_dispatch(eax, ebx, ecx, edx)
-    push edx
-    push ecx
-    push ebx
-    push eax
-
     ; user mode may have loaded anything (even null) into ds/es: use the
-    ; kernel's (ebx is free, its value was pushed as an argument)
-    mov bx, 0x10
-    mov ds, bx
-    mov es, bx
-    mov fs, bx
-    mov gs, bx
+    ; kernel's
+    mov ax, 0x10
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
 
-    call syscall_dispatch
-    add esp, 16
-    mov [esp + 11*4], eax           ; the frame's eax: gs,fs,es,ds,edi,esi,ebp,esp,ebx,edx,ecx,eax
+    push esp                        ; x86_syscall(struct regs*)
+    call x86_syscall
+    add esp, 4
     jmp intr_exit
 
 

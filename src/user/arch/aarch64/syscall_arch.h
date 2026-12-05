@@ -18,4 +18,18 @@ static inline intptr_t __syscall3(intptr_t nr, intptr_t a0, intptr_t a1, intptr_
     return x0;
 }
 
+/* name: what a signal handler returns to. It calls sigreturn (number nr),
+ * which doesn't return, without touching the stack: the kernel finds its
+ * signal frame at sp. Written as a label inside a function so that the
+ * number can be an operand. */
+#define SIGRETURN_TRAMPOLINE(name, nr)                      \
+    static void __attribute__((used)) name##_holder(void) { \
+        __asm__ __volatile__ (".globl " #name "\n"          \
+                              ".type " #name ", %%function\n" \
+                              #name ":\n\t"                  \
+                              "mov x8, #%c0\n\t"             \
+                              "svc #0\n"                     \
+                              : : "i" (nr));                \
+    }
+
 #endif

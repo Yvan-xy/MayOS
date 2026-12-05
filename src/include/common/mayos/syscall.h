@@ -32,11 +32,18 @@ typedef enum _SYSCALL_NR {
     SYS_PS,
     SYS_EXECV,
     SYS_EXIT,
-    SYS_WAIT,
+    SYS_WAITPID,
     SYS_PIPE,
     SYS_DUP2,
     SYS_MSLEEP,
     SYS_UPTIME,
+    SYS_ALARM,
+    SYS_KILL,
+    SYS_SIGACTION,
+    SYS_SIGPROCMASK,
+    SYS_SIGRETURN,  // only from a signal handler's return (the user library's restorer)
+    SYS_PAUSE,
+    SYS_GETPPID,
     SYSCALL_COUNT
 } SYSCALL_NR;
 

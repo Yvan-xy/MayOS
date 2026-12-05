@@ -26,4 +26,53 @@ static inline void test_fp_set_rounding(unsigned mode) {
     __asm__ __volatile__ ("fldcw %0" : : "m" (cw));
 }
 
+/* An instruction only the kernel may run (cli needs IOPL 3 in ring 3). */
+static inline void test_privileged_insn(void) {
+    __asm__ __volatile__ ("cli");
+}
+
+/* The kernel's signal frame (src/arch/x86/signal.c), which sigreturn
+ * reads at esp - 4. */
+struct test_sigframe {
+    uint32_t restorer, sig, blocked;
+    uint32_t gs, fs, es, ds, edi, esi, ebp, esp, ebx, edx, ecx, eax;
+    uint32_t int_no, err_code, eip, cs, eflags, useresp, ss;
+    uint8_t fx[512];
+};
+
+/* sigreturn from a forged frame that resumes at target on stack sp; if
+ * privileged, it also asks for ring 0 and IOPL 3, which the kernel must
+ * not grant. Doesn't return. */
+static inline void test_forged_sigreturn(struct test_sigframe* f, void (*target)(void),
+                                         uintptr_t sp, int privileged, long nr) {
+    unsigned i;
+    for (i = 0; i < sizeof(*f); i++) {
+        ((volatile char*)f)[i] = 0;
+    }
+    f->eip = (uintptr_t)target;
+    f->useresp = sp;
+    f->eflags = 0x202;
+    f->fx[0] = 0x7f;                    // x87 control word 0x037f
+    f->fx[1] = 0x03;
+    f->fx[24] = 0x80;                   // MXCSR 0x1f80
+    f->fx[25] = 0x1f;
+    if (privileged) {
+        f->cs = 0x08;                   // the kernel's code segment
+        f->ss = 0x10;
+        f->eflags |= 0x3000;            // IOPL 3
+    }
+    __asm__ __volatile__ ("movl %0, %%esp\n\t"
+                          "int $0x80"
+                          : : "r" ((uintptr_t)f + 4), "a" (nr) : "memory");
+    __builtin_unreachable();
+}
+
+/* sigreturn with the stack pointer somewhere unmapped. Doesn't return. */
+static inline void test_sigreturn_bad_stack(long nr) {
+    __asm__ __volatile__ ("movl %0, %%esp\n\t"
+                          "int $0x80"
+                          : : "r" (TEST_UNMAPPED_ADDR), "a" (nr) : "memory");
+    __builtin_unreachable();
+}
+
 #endif

@@ -1,6 +1,6 @@
 /* Pipes. One CPU: interrupts off makes a check and the block after it one
  * step, so a wake-up can't fall between them. Waiting threads queue on
- * their general_tag, as on a semaphore (they're off the ready list). */
+ * their general_tag (thread_wait), and a signal can end their wait. */
 #include <system.h>
 #include <lib/list.h>
 #include <lib/debug.h>
@@ -30,20 +30,8 @@ struct pipe* pipe_create(void) {
     return p;
 }
 
-// interrupts off
-static void wait_on(list* queue) {
-    list_append(queue, &running_thread()->general_tag);
-    thread_block(TASK_BLOCKED);
-}
-
-static void wake_all(list* queue) {
-    while (!list_empty(queue)) {
-        thread_unblock(elem2entry(struct task_struct, general_tag, list_pop(queue)));
-    }
-}
-
 /* At least one byte, or 0 at the end (the write end is closed and the
- * pipe is empty). */
+ * pipe is empty); ERESTART if a signal comes first. */
 int32_t pipe_read(struct pipe* p, void* buf, uint32_t count) {
     char* dst = buf;
     uint32_t n = 0;
@@ -52,7 +40,10 @@ int32_t pipe_read(struct pipe* p, void* buf, uint32_t count) {
     }
     INTR_STATUS old = close_intr();
     while (p->count == 0 && p->write_open) {
-        wait_on(&p->readers);
+        if (!thread_wait(&p->readers, TASK_BLOCKED)) {
+            set_intr_status(old);
+            return ERESTART;
+        }
     }
     while (n < count && p->count > 0) {
         dst[n++] = p->buf[p->tail];
@@ -60,22 +51,27 @@ int32_t pipe_read(struct pipe* p, void* buf, uint32_t count) {
         p->count--;
     }
     if (n > 0) {
-        wake_all(&p->writers);
+        thread_wake_all(&p->writers);
     }
     set_intr_status(old);
     return n;
 }
 
-/* All count bytes, waiting for room as needed; fewer, or -1 if none, if
- * the read end closes (there are no signals: no SIGPIPE). */
+/* All count bytes, waiting for room as needed. If the read end closes, the
+ * writer gets SIGPIPE, and the write returns what went in before, or -1.
+ * If a signal comes while it waits: what went in, or ERESTART if nothing
+ * did. */
 int32_t pipe_write(struct pipe* p, const void* buf, uint32_t count) {
     const char* src = buf;
     uint32_t n = 0;
     INTR_STATUS old = close_intr();
     while (n < count && p->read_open) {
         if (p->count == PIPE_SIZE) {
-            wake_all(&p->readers);
-            wait_on(&p->writers);
+            thread_wake_all(&p->readers);
+            if (!thread_wait(&p->writers, TASK_BLOCKED)) {
+                set_intr_status(old);
+                return n > 0 ? (int32_t)n : ERESTART;
+            }
             continue;
         }
         p->buf[p->head] = src[n++];
@@ -83,7 +79,10 @@ int32_t pipe_write(struct pipe* p, const void* buf, uint32_t count) {
         p->count++;
     }
     if (n > 0) {
-        wake_all(&p->readers);
+        thread_wake_all(&p->readers);
+    }
+    if (n < count) {    // nobody reads any more
+        signal_send(running_thread(), SIGPIPE);
     }
     set_intr_status(old);
     return n > 0 || count == 0 ? (int32_t)n : -1;
@@ -93,10 +92,10 @@ void pipe_close(struct pipe* p, bool write_end) {
     INTR_STATUS old = close_intr();
     if (write_end) {
         p->write_open = false;
-        wake_all(&p->readers);      // they see the end
+        thread_wake_all(&p->readers);   // they see the end
     } else {
         p->read_open = false;
-        wake_all(&p->writers);      // they give up
+        thread_wake_all(&p->writers);   // they give up
     }
     bool gone = !p->read_open && !p->write_open;
     set_intr_status(old);

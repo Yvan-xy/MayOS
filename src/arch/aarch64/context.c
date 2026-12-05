@@ -2,21 +2,12 @@
 #include <system.h>
 #include <arch/cpu.h>
 #include <arch/regs.h>
+#include <arch/fpsimd.h>
 #include <kernel/context.h>
 #include <kernel/thread.h>
 
 extern void thread_trampoline(void);
 extern void exception_return(void);
-
-/* A program's FP/SIMD registers (entry.S saves and loads them). */
-struct fpsimd_state {
-    uint64_t q[64];     // q0..q31, 128 bits each
-    uint64_t fpcr;
-    uint64_t fpsr;
-} __attribute__((aligned(16)));
-
-void fpsimd_save(struct fpsimd_state* s);
-void fpsimd_load(const struct fpsimd_state* s);
 
 /* What switch_to (entry.S) pops from a thread's kernel stack: the
  * callee-saved registers, x30 being where it returns to, the user thread
@@ -30,15 +21,14 @@ struct thread_stack {
     struct fpsimd_state fp;
 };
 
-_Static_assert(sizeof(struct fpsimd_state) == FPSIMD_STATE_SIZE, "entry.S's layout");
+_Static_assert(sizeof(struct regs) == REGS_SIZE, "entry.S's layout");
 _Static_assert(__builtin_offsetof(struct thread_stack, fp) == THREAD_STACK_FP, "entry.S's layout");
 _Static_assert(sizeof(struct thread_stack) == THREAD_STACK_SIZE, "entry.S's layout");
 
-/* A new program's FP/SIMD state: all zero (round to nearest, no traps). */
-static const struct fpsimd_state fpsimd_reset;
+const struct fpsimd_state fpsimd_reset = {0};
 
 // t's trap frame, at the top of its kernel stack
-static struct regs* trap_frame(struct task_struct* t) {
+struct regs* arch_user_regs(struct task_struct* t) {
     return (struct regs*)((uintptr_t)t + KSTACK_SIZE - sizeof(struct regs));
 }
 
@@ -51,7 +41,7 @@ struct task_struct* running_thread(void) {
 void arch_init_thread_stack(struct task_struct* t, thread_entry* entry,
                             thread_func* function, void* arg) {
     /* Below the trap frame, which stays reserved for user mode. */
-    struct thread_stack* ts = (struct thread_stack*)((uintptr_t)trap_frame(t) - sizeof(*ts));
+    struct thread_stack* ts = (struct thread_stack*)((uintptr_t)arch_user_regs(t) - sizeof(*ts));
     memset(ts, 0, sizeof(*ts));
     ts->x19 = (uintptr_t)function;
     ts->x20 = (uintptr_t)arg;
@@ -61,14 +51,14 @@ void arch_init_thread_stack(struct task_struct* t, thread_entry* entry,
 }
 
 void arch_init_user_frame(struct task_struct* t) {
-    struct regs* frame = trap_frame(t);
+    struct regs* frame = arch_user_regs(t);
     memset(frame, 0, sizeof(*frame));
     frame->spsr = 0;    // EL0 with SP_EL0, all exceptions unmasked
 }
 
 void arch_return_to_user(struct task_struct* t, uintptr_t entry, uintptr_t user_sp,
                          uintptr_t argc, uintptr_t argv) {
-    struct regs* frame = trap_frame(t);
+    struct regs* frame = arch_user_regs(t);
     memset(frame->x, 0, sizeof(frame->x));
     frame->x[0] = argc;     // main(argc, argv): crt0 just calls it
     frame->x[1] = argv;
@@ -85,7 +75,7 @@ void arch_return_to_user(struct task_struct* t, uintptr_t entry, uintptr_t user_
 }
 
 void arch_init_fork_child(struct task_struct* child) {
-    struct regs* frame = trap_frame(child);
+    struct regs* frame = arch_user_regs(child);
     frame->x[0] = 0;    // fork() returns 0 in the child
 
     /* switch_to pops zeros and "returns" into exception_return, which

@@ -62,11 +62,23 @@ char *exception_messages[] = {
 #define INT_PAGE_FAULT 14
 #define PF_ERR_WRITE   0x2      // the page fault's error code: a write
 
+// the signal that kills a program for exception int_no
+static int fault_signal(uint32_t int_no) {
+    switch (int_no) {
+    case 0:  case 4:  case 16: case 19: return SIGFPE;  // divide, overflow, x87, SIMD
+    case 1:  case 3:                    return SIGTRAP;
+    case 6:  case 7:                    return SIGILL;
+    case 17:                            return SIGBUS;  // alignment check
+    default:                            return SIGSEGV;
+    }
+}
+
 /* All CPU exceptions end up here (interrupt gates, so IF is clear).
  *
  * An exception raised in ring 3 is the process's fault: report it and kill
- * the process with exit status -1, like a crashing program on any other OS.
- * An exception in ring 0 is a kernel bug: dump the state and halt.
+ * the process by the matching signal (SIGSEGV, SIGILL, ...), like a
+ * crashing program on any other OS. An exception in ring 0 is a kernel
+ * bug: dump the state and halt.
  */
 void fault_handler(struct regs *r) {
     struct task_struct* cur = running_thread();
@@ -82,6 +94,7 @@ void fault_handler(struct regs *r) {
         bool handled = user_page_fault(cr2, r->err_code & PF_ERR_WRITE);
         close_intr();
         if (handled) {
+            signal_deliver(r, false);
             return;     // iret retries the instruction
         }
     }
@@ -89,10 +102,9 @@ void fault_handler(struct regs *r) {
     if ((r->cs & 3) == 3 && cur->pgdir != NULL) {
         printk("\n[kernel] %s (pid %d) killed: %s at eip=0x%x, err=0x%x, cr2=0x%x\n",
                cur->name, cur->pid, what, r->eip, r->err_code, cr2);
-        /* sys_exit runs in process context like a syscall, interrupts on. */
+        /* Exiting runs in process context like a syscall, interrupts on. */
         open_intr();
-        sys_exit(-1);
-        return;     // not reached: sys_exit never returns to a dying process
+        exit_process(EXIT_SIGNALED(fault_signal(r->int_no)));
     }
 
     /* Kernel fault. Don't take the console lock: its holder may be what broke. */
@@ -208,5 +220,9 @@ void irq_handler(struct regs *r) {
     handler = irq_routines[idx];
     if (handler) {
         handler(idx);
+    }
+
+    if ((r->cs & 3) == 3) {
+        signal_deliver(r, false);   // e.g. Ctrl-C, or a signal sent while it was preempted
     }
 }

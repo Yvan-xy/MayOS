@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <signal.h>
 #include <syscall_arch.h>
 #include <mayos/syscall.h>
 
@@ -17,12 +18,20 @@ uint32_t getpid(void) {
     return _syscall0(SYS_GETPID);
 }
 
+uint32_t getppid(void) {
+    return _syscall0(SYS_GETPPID);
+}
+
 int32_t fork(void) {
     return _syscall0(SYS_FORK);
 }
 
+int32_t waitpid(int32_t pid, int32_t* status, uint32_t options) {
+    return _syscall3(SYS_WAITPID, pid, status, options);
+}
+
 int32_t wait(int32_t* status) {
-    return _syscall1(SYS_WAIT, status);
+    return waitpid(-1, status, 0);
 }
 
 int32_t execv(const char* path, const char* argv[]) {
@@ -53,6 +62,51 @@ uint32_t sleep(uint32_t seconds) {
 
 uint32_t uptime(void) {
     return _syscall0(SYS_UPTIME);
+}
+
+uint32_t alarm(uint32_t seconds) {
+    return _syscall1(SYS_ALARM, seconds);
+}
+
+int32_t pause(void) {
+    return _syscall0(SYS_PAUSE);
+}
+
+// signals
+
+/* Where handlers return to: sigreturn, with the stack as the handler left
+ * it (syscall_arch.h). */
+SIGRETURN_TRAMPOLINE(__sigreturn, SYS_SIGRETURN)
+extern void __sigreturn(void);
+
+int32_t kill(int32_t pid, int32_t sig) {
+    return _syscall2(SYS_KILL, pid, sig);
+}
+
+int32_t raise(int32_t sig) {
+    return kill(getpid(), sig);
+}
+
+int32_t sigaction(int32_t sig, const struct sigaction* act, struct sigaction* old) {
+    struct sigaction copy;
+    if (act != NULL) {
+        copy = *act;
+        copy.sa_restorer = __sigreturn;
+        act = &copy;
+    }
+    return _syscall3(SYS_SIGACTION, sig, act, old);
+}
+
+sighandler_t signal(int32_t sig, sighandler_t handler) {
+    struct sigaction act = {handler, 0, SA_RESTART, NULL}, old;
+    return sigaction(sig, &act, &old) == 0 ? old.sa_handler : SIG_ERR;
+}
+
+int32_t sigprocmask(int32_t how, const sigset_t* set, sigset_t* old) {
+    if (set == NULL) {      // only asking
+        return _syscall3(SYS_SIGPROCMASK, SIG_BLOCK, 0, old);
+    }
+    return _syscall3(SYS_SIGPROCMASK, how, *set, old);
 }
 
 // memory: the heap is [start, break); malloc (malloc.c) grows it with sbrk

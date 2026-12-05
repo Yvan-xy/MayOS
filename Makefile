@@ -41,7 +41,7 @@ ROOTFS_FILES := $(shell find $(ROOTFS) -type f)
 CRT0 := $(BUILD)/obj/user/crt0.o
 
 # Drivers every machine has (src/device/): the console, its input, disks.
-GENERIC_DEVICES := console tty block ioqueue
+GENERIC_DEVICES := console tty block
 
 # An arch.mk defines:
 #   CC LD AR OBJCOPY STRIP  the toolchain

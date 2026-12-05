@@ -1,7 +1,8 @@
 /* The syscall boundary.
  *
  * The arch's syscall entry calls syscall_dispatch(nr, a0, a1, a2) with the
- * registers the program put the number and arguments in. Every syscall
+ * registers the program put the number and arguments in, stores the result
+ * and calls signal_deliver before going back to user mode. Every syscall
  * takes three register-sized arguments, whatever it uses. Syscalls that
  * take pointers check that the pointers and strings lie in mapped user
  * memory of the calling process (never kernel memory), and that memory the
@@ -58,17 +59,52 @@ static intptr_t do_execv(ARGS) {
     return sys_execv(path, argv);
 }
 
-static intptr_t do_exit(ARGS) {
-    sys_exit((int32_t)a0);
-    return 0;   // not reached
+static intptr_t do_getppid(ARGS) {
+    return running_thread()->parent_pid;
 }
 
-static intptr_t do_wait(ARGS) {
-    int32_t* status = (int32_t*)a0;
+static intptr_t do_exit(ARGS) {
+    sys_exit((int32_t)a0);
+}
+
+static intptr_t do_waitpid(ARGS) {
+    int32_t* status = (int32_t*)a1;
     if (status != NULL && !user_range_writable(status, sizeof(*status))) {
         return -1;
     }
-    return sys_wait(status);
+    return sys_waitpid((int32_t)a0, status, a2);
+}
+
+// signals
+
+static intptr_t do_kill(ARGS) {
+    return sys_kill((int32_t)a0, (int32_t)a1);
+}
+
+static intptr_t do_sigaction(ARGS) {
+    const struct sigaction* act = (const struct sigaction*)a1;
+    struct sigaction* old = (struct sigaction*)a2;
+    if ((act != NULL && !user_range_ok(act, sizeof(*act)))
+            || (old != NULL && !user_range_writable(old, sizeof(*old)))) {
+        return -1;
+    }
+    return sys_sigaction((int32_t)a0, act, old);
+}
+
+static intptr_t do_sigprocmask(ARGS) {
+    sigset_t* old = (sigset_t*)a2;
+    if (old != NULL && !user_range_writable(old, sizeof(*old))) {
+        return -1;
+    }
+    return sys_sigprocmask((int32_t)a0, (sigset_t)a1, old);
+}
+
+static intptr_t do_sigreturn(ARGS) {
+    return sys_sigreturn();
+}
+
+static intptr_t do_pause(ARGS) {
+    return sys_pause();
 }
 
 static intptr_t do_brk(ARGS) {
@@ -88,6 +124,10 @@ static intptr_t do_msleep(ARGS) {
 
 static intptr_t do_uptime(ARGS) {
     return sys_uptime();
+}
+
+static intptr_t do_alarm(ARGS) {
+    return sys_alarm(a0);
 }
 
 // files
@@ -233,11 +273,18 @@ static syscall_fn* const syscall_table[SYSCALL_COUNT] = {
     [SYS_PS]        = do_ps,
     [SYS_EXECV]     = do_execv,
     [SYS_EXIT]      = do_exit,
-    [SYS_WAIT]      = do_wait,
+    [SYS_WAITPID]   = do_waitpid,
     [SYS_PIPE]      = do_pipe,
     [SYS_DUP2]      = do_dup2,
     [SYS_MSLEEP]    = do_msleep,
     [SYS_UPTIME]    = do_uptime,
+    [SYS_ALARM]     = do_alarm,
+    [SYS_KILL]      = do_kill,
+    [SYS_SIGACTION] = do_sigaction,
+    [SYS_SIGPROCMASK] = do_sigprocmask,
+    [SYS_SIGRETURN] = do_sigreturn,
+    [SYS_PAUSE]     = do_pause,
+    [SYS_GETPPID]   = do_getppid,
 };
 
 /* The result goes back in the register the arch returns values in; an

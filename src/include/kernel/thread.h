@@ -3,6 +3,7 @@
 
 #include <lib/list.h>
 #include <kernel/memory.h>
+#include <kernel/signal.h>
 #include <stdint.h>
 #include <system.h>
 #include <kernel/context.h>     // thread_func, running_thread, switch_to
@@ -18,8 +19,11 @@ enum task_status {
     TASK_BLOCKED,
     TASK_WAITING,
     TASK_HANGING,
-    TASK_DIED
+    TASK_DIED,
+    TASK_STOPPED        // by a signal, until SIGCONT or SIGKILL
 };
+
+#define INIT_PID 1      // /bin/init, which adopts orphans
 
 
 #define TASK_NAME_LEN           16
@@ -39,6 +43,13 @@ struct task_struct {
 
     bool sleeping;            // in sys_msleep, until timer_ticks reaches wake_tick
     uint32_t wake_tick;
+    bool alarm_set;           // alarm(): SIGALRM at alarm_tick
+    uint32_t alarm_tick;
+
+    /* Blocked in thread_wait: a signal may end the wait, taking the
+     * thread off wait_queue (if any) first. */
+    bool interruptible;
+    list* wait_queue;
 
     int32_t fd_table[MAX_FILES_OPEN_PER_PROC];  // File descriptor array
 
@@ -52,8 +63,15 @@ struct task_struct {
 
     uint32_t cwd_inode_number;
     int16_t parent_pid;       // parent process pid
+    pid_t pgid;               // its process group
 
-    int8_t exit_status;       // The exit status which passes into exit()
+    sigset_t sig_pending;     // sent, not yet acted on
+    sigset_t sig_blocked;     // held pending (sigprocmask)
+    struct k_sigaction sig_action[NSIG];
+    uint8_t stop_sig;         // TASK_STOPPED by this signal
+    bool stop_reported;       // ... and waitpid has said so
+
+    int32_t exit_status;      // for waitpid, encoded as in <mayos/wait.h>
     uint32_t stack_magic;     // stack eage mark, used for checking stack overflow
 };
 
@@ -77,6 +95,14 @@ void release_pid(pid_t pid);
 void thread_yield(void);
 void thread_block(enum task_status status);
 void thread_unblock(struct task_struct* pthread);
+
+/* Block (as status) until woken, or until a signal arrives; queued on
+ * queue meanwhile, if not NULL (as on a semaphore, through general_tag).
+ * Interrupts off. Returns false if a signal is pending, either before
+ * blocking or when woken: the caller then gives up waiting and returns
+ * ERESTART. */
+bool thread_wait(list* queue, enum task_status status);
+void thread_wake_all(list* queue);     // unblock every thread waiting on it
 void thread_create(struct task_struct* pthread, thread_func function, void* func_arg);
 void thread_exit(struct task_struct* thread_over, bool need_schedule);
 void init_thread(struct task_struct* pthread, char* name, int prio);

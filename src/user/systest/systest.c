@@ -6,6 +6,7 @@
  *   /bin/systest fault      dereference NULL; the kernel should kill only this process
  *   /bin/systest args ...   (used by the exec test) check the argv it was given
  *   /bin/systest fpreset    (used by the FP test) exit 42 if the FP state is the default
+ *   /bin/systest sigexec    (used by the signal tests) exit 42 if exec reset the handlers
  *
  * Prints "FAIL ..." for each failed check and finishes with
  * "systest done: N passed, M failed". The exit status is the failure count.
@@ -16,6 +17,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <dirent.h>
+#include <signal.h>
 #include <arch_test.h>
 #include <syscall_arch.h>
 #include <mayos/syscall.h>
@@ -34,6 +36,15 @@ static int data_value = 0x12345678;     // must survive loading
             printf("FAIL %s (systest.c:%d)\n", name, __LINE__);   \
         }                                                         \
     } while (0)
+
+// how a child ended, from waitpid's status
+static int exited_with(int status, int code) {
+    return WIFEXITED(status) && WEXITSTATUS(status) == code;
+}
+
+static int killed_by(int status, int sig) {
+    return WIFSIGNALED(status) && WTERMSIG(status) == sig;
+}
 
 static char pattern(int i) {
     return 'a' + (i * 7 + i / 512) % 26;
@@ -248,7 +259,7 @@ static int killed_by_touching(volatile char* addr, int write) {
         exit(0);
     }
     int status = 0;
-    return pid > 0 && wait(&status) == pid && status == -1;
+    return pid > 0 && wait(&status) == pid && killed_by(status, SIGSEGV);
 }
 
 /* i386: a process may load a null selector into ds/es before int 0x80;
@@ -271,7 +282,7 @@ static void test_null_segment_syscall(void) {
         exit(ret > 0 ? 7 : 1);
     }
     int status = 0;
-    CHECK("syscall with null ds", pid > 0 && wait(&status) == pid && status == 7);
+    CHECK("syscall with null ds", pid > 0 && wait(&status) == pid && exited_with(status, 7));
 #endif
 }
 
@@ -310,7 +321,7 @@ static void test_bad_pointers(void) {
     }
     CHECK("wait into kernel memory fails", wait((int32_t*)kernel) == -1);
     int status = 0;
-    CHECK("the child is still there to reap", wait(&status) == pid && status == 5);
+    CHECK("the child is still there to reap", wait(&status) == pid && exited_with(status, 5));
 
     CHECK("reading kernel memory kills", killed_by_touching(kernel, 0));
     CHECK("writing kernel memory kills", killed_by_touching(kernel, 1));
@@ -476,7 +487,7 @@ static void test_fork_wait(void) {
             exit(7);
         }
         int status = 0;
-        if (pid <= 0 || wait(&status) != pid || status != 7) {
+        if (pid <= 0 || wait(&status) != pid || !exited_with(status, 7)) {
             ok = 0;
         }
     }
@@ -492,10 +503,10 @@ static void test_nested_fork(void) {
         }
         int status = 0;
         int got = wait(&status);
-        exit(got == grandchild && status == 3 ? 5 : 1);
+        exit(got == grandchild && exited_with(status, 3) ? 5 : 1);
     }
     int status = 0;
-    CHECK("fork from a forked process", pid > 0 && wait(&status) == pid && status == 5);
+    CHECK("fork from a forked process", pid > 0 && wait(&status) == pid && exited_with(status, 5));
 }
 
 /* A child freeing inherited heap blocks used to link them into the parent's
@@ -533,7 +544,7 @@ static void test_exec_args(void) {
         exit(99);   // exec failed
     }
     int status = 0;
-    CHECK("exec passes argv", pid > 0 && wait(&status) == pid && status == 42);
+    CHECK("exec passes argv", pid > 0 && wait(&status) == pid && exited_with(status, 42));
 }
 
 static int check_args(int argc, char** argv) {
@@ -624,9 +635,19 @@ static void test_pipes(void) {
     CHECK("20 KB through a pipe from a child",
           got == total && ok && pid > 0 && wait(&status) == pid && status == 0);
 
+    // no reader: SIGPIPE, which kills by default; ignored, the write fails
     pipe(fds);
     close(fds[0]);
-    CHECK("writing with no reader fails", write(fds[1], "x", 1) == -1);
+    pid = fork();
+    if (pid == 0) {
+        write(fds[1], "x", 1);
+        exit(0);
+    }
+    status = -1;
+    CHECK("writing with no reader: SIGPIPE", pid > 0 && wait(&status) == pid && killed_by(status, SIGPIPE));
+    signal(SIGPIPE, SIG_IGN);
+    CHECK("... ignored, the write fails", write(fds[1], "x", 1) == -1);
+    signal(SIGPIPE, SIG_DFL);
     close(fds[1]);
 
     // a child's stdout into a file
@@ -737,7 +758,243 @@ static void test_user_fault(void) {
         exit(0);
     }
     int status = 0;
-    CHECK("faulting child is killed", pid > 0 && wait(&status) == pid && status == -1);
+    CHECK("faulting child is killed by SIGSEGV", pid > 0 && wait(&status) == pid && killed_by(status, SIGSEGV));
+}
+
+// --------------------------------------------------------------- signals --
+
+static volatile int caught, caught_count, rounding_in_handler, nested_seen;
+
+static void on_signal(int sig) {
+    caught = sig;
+    caught_count++;
+}
+
+/* Changes the FP rounding mode, which the interrupted code must not see. */
+static void on_signal_fp(int sig) {
+    caught = sig;
+    rounding_in_handler = test_fp_get_rounding();
+    test_fp_set_rounding(TEST_ROUND_TO_ZERO);
+}
+
+/* Sends itself the signal again: blocked while the handler runs, it comes
+ * after the handler returns. */
+static void on_signal_nested(int sig) {
+    caught_count++;
+    if (caught_count == 1) {
+        raise(sig);
+        nested_seen = caught_count;
+    }
+}
+
+static int install(int sig, sighandler_t handler, uint32_t flags) {
+    struct sigaction act = {handler, 0, flags, NULL};
+    return sigaction(sig, &act, NULL);
+}
+
+static int wait_for(int pid) {
+    int status = -1;
+    return pid > 0 && waitpid(pid, &status, 0) == pid ? status : -1;
+}
+
+/* Handlers: run before kill returns, see their signal, keep the
+ * interrupted code's registers and FP state, can be blocked. */
+static void test_signal_handlers(void) {
+    caught = 0;
+    CHECK("sigaction", install(SIGUSR1, on_signal, 0) == 0);
+    CHECK("a handler runs for a signal to oneself", raise(SIGUSR1) == 0 && caught == SIGUSR1);
+
+    test_fp_set_rounding(TEST_ROUND_UP);
+    install(SIGUSR2, on_signal_fp, 0);
+    volatile int canary = 12345;
+    raise(SIGUSR2);
+    CHECK("a handler starts with the default FP state", caught == SIGUSR2 && rounding_in_handler == 0);
+    CHECK("... and the FP state comes back after it", test_fp_get_rounding() == TEST_ROUND_UP);
+    CHECK("... so do the registers and stack", canary == 12345);
+    test_fp_set_rounding(0);
+
+    sigset_t set, old;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR1);
+    caught = 0;
+    sigprocmask(SIG_BLOCK, &set, NULL);
+    raise(SIGUSR1);
+    CHECK("a blocked signal waits", caught == 0);
+    sigprocmask(SIG_UNBLOCK, &set, &old);
+    CHECK("... until it is unblocked", caught == SIGUSR1 && sigismember(&old, SIGUSR1));
+
+    caught_count = nested_seen = 0;
+    install(SIGUSR1, on_signal_nested, 0);
+    raise(SIGUSR1);
+    CHECK("a signal is blocked in its own handler", nested_seen == 1 && caught_count == 2);
+
+    caught = 0;
+    signal(SIGUSR1, SIG_IGN);
+    raise(SIGUSR1);
+    CHECK("an ignored signal does nothing", caught == 0);
+    signal(SIGUSR1, SIG_DFL);
+    signal(SIGUSR2, SIG_DFL);
+
+    CHECK("SIGKILL can't be caught", install(SIGKILL, on_signal, 0) == -1);
+    CHECK("SIGSTOP can't be ignored", signal(SIGSTOP, SIG_IGN) == SIG_ERR);
+    sigfillset(&set);
+    sigprocmask(SIG_SETMASK, &set, &old);
+    sigprocmask(SIG_SETMASK, &old, &set);
+    CHECK("SIGKILL and SIGSTOP can't be blocked",
+          !sigismember(&set, SIGKILL) && !sigismember(&set, SIGSTOP) && sigismember(&set, SIGINT));
+    CHECK("kill checks the signal", kill(getpid(), NSIG) == -1 && kill(getpid(), 0) == 0);
+    CHECK("kill checks the process", kill(1000, SIGTERM) == -1);
+}
+
+/* What signals do by default, and to a process blocked in a syscall. */
+static void test_signal_processes(void) {
+    int pid = fork();
+    if (pid == 0) {
+        pause();
+        exit(1);
+    }
+    kill(pid, SIGTERM);
+    CHECK("SIGTERM kills by default", killed_by(wait_for(pid), SIGTERM));
+
+    pid = fork();
+    if (pid == 0) {
+        sigset_t all;
+        sigfillset(&all);
+        sigprocmask(SIG_BLOCK, &all, NULL);
+        signal(SIGTERM, SIG_IGN);
+        pause();
+        exit(1);
+    }
+    msleep(20);
+    kill(pid, SIGTERM);     // ignored
+    kill(pid, SIGKILL);
+    CHECK("SIGKILL kills whatever is blocked", killed_by(wait_for(pid), SIGKILL));
+
+    // a read a handler interrupts fails, unless the handler has SA_RESTART
+    int flags;
+    signal(SIGPIPE, SIG_IGN);   // the first child is gone by the time we write
+    for (flags = 0; flags <= 1; flags++) {
+        int32_t fds[2];
+        char c = 0;
+        pipe(fds);
+        pid = fork();
+        if (pid == 0) {
+            install(SIGUSR1, on_signal, flags ? SA_RESTART : 0);
+            close(fds[1]);
+            int n = read(fds[0], &c, 1);
+            exit(caught == SIGUSR1 && (flags ? n == 1 && c == 'z' : n == -1) ? 0 : 1);
+        }
+        close(fds[0]);
+        msleep(20);         // it's waiting in read now
+        kill(pid, SIGUSR1);
+        msleep(20);
+        write(fds[1], "z", 1);
+        close(fds[1]);
+        CHECK(flags ? "SA_RESTART restarts an interrupted read" : "a handler interrupts a read",
+              exited_with(wait_for(pid), 0));
+    }
+    signal(SIGPIPE, SIG_DFL);
+
+    pid = fork();
+    if (pid == 0) {
+        install(SIGUSR1, on_signal, 0);
+        uint32_t left = msleep(5000);
+        int paused = pause();
+        exit(left > 0 && left < 5000 && paused == -1 ? 0 : 1);
+    }
+    msleep(20);
+    kill(pid, SIGUSR1);     // ends the sleep
+    msleep(20);
+    kill(pid, SIGUSR1);     // ends the pause
+    CHECK("a signal ends msleep early and pause", exited_with(wait_for(pid), 0));
+
+    // stopped and continued: pause carries on as if nothing happened
+    pid = fork();
+    if (pid == 0) {
+        pause();
+        exit(3);
+    }
+    int status = -1;
+    msleep(20);             // in pause by now: the stop interrupts it
+    kill(pid, SIGSTOP);
+    CHECK("waitpid reports a stopped child",
+          waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status) && WSTOPSIG(status) == SIGSTOP);
+    CHECK("... once", waitpid(pid, &status, WUNTRACED | WNOHANG) == 0);
+    kill(pid, SIGCONT);
+    msleep(20);
+    CHECK("SIGCONT continues it", waitpid(pid, &status, WNOHANG) == 0);
+    kill(pid, SIGTERM);
+    CHECK("... still in pause", killed_by(wait_for(pid), SIGTERM));
+
+    caught = 0;
+    signal(SIGCHLD, on_signal);
+    pid = fork();
+    if (pid == 0) {
+        exit(0);
+    }
+    CHECK("SIGCHLD when a child exits", exited_with(wait_for(pid), 0) && caught == SIGCHLD);
+    signal(SIGCHLD, SIG_DFL);
+
+    pid = fork();
+    if (pid == 0) {
+        signal(SIGUSR1, on_signal);
+        signal(SIGUSR2, SIG_IGN);
+        const char* argv[] = {"/bin/systest", "sigexec", NULL};
+        execv("/bin/systest", argv);
+        exit(1);
+    }
+    CHECK("exec resets handlers, keeps ignored signals", exited_with(wait_for(pid), 42));
+}
+
+static void forged_target(void) {
+    exit(9);
+}
+
+static void forged_privileged_target(void) {
+    test_privileged_insn();
+    exit(9);
+}
+
+static char forged_stack[4096] __attribute__((aligned(16)));
+
+/* sigreturn takes from the frame only what a program may set itself. */
+static void test_sigreturn(void) {
+    static struct test_sigframe frame;
+    uintptr_t sp = (uintptr_t)forged_stack + sizeof(forged_stack) - 16;
+    int pid = fork();
+    if (pid == 0) {
+        test_forged_sigreturn(&frame, forged_target, sp, 0, SYS_SIGRETURN);
+    }
+    CHECK("sigreturn resumes where the frame says", exited_with(wait_for(pid), 9));
+    pid = fork();
+    if (pid == 0) {
+        test_forged_sigreturn(&frame, forged_privileged_target, sp, 1, SYS_SIGRETURN);
+    }
+    int status = wait_for(pid);
+    CHECK("... but never with kernel privileges", WIFSIGNALED(status) && !exited_with(status, 9));
+    pid = fork();
+    if (pid == 0) {
+        test_sigreturn_bad_stack(SYS_SIGRETURN);
+    }
+    CHECK("sigreturn with no frame kills only the caller", killed_by(wait_for(pid), SIGSEGV));
+}
+
+static void test_alarm(void) {
+    caught = 0;
+    signal(SIGALRM, on_signal);
+    CHECK("alarm", alarm(5) == 0);
+    uint32_t left = alarm(1);
+    CHECK("a new alarm returns the old one's seconds", left >= 4 && left <= 5);
+    CHECK("pause returns after the handler", pause() == -1 && caught == SIGALRM);
+    CHECK("alarm(0) cancels", alarm(0) == 0);
+    signal(SIGALRM, SIG_DFL);
+}
+
+static void test_signals(void) {
+    test_signal_handlers();
+    test_signal_processes();
+    test_sigreturn();
+    test_alarm();
 }
 
 /* Some floating-point work; the same code gives the same bits every time.
@@ -776,7 +1033,7 @@ static void test_fp_state(void) {
         execv("/bin/systest", argv);
         exit(1);
     }
-    CHECK("exec resets the FP state", pid > 0 && wait(&status) == pid && status == 42);
+    CHECK("exec resets the FP state", pid > 0 && wait(&status) == pid && exited_with(status, 42));
 }
 
 /* Floating point works, and a program's FP registers survive the timer
@@ -866,11 +1123,18 @@ static void process_tests(void) {
     test_exec_args();
     test_user_fault();
     test_sleep();
+    test_signals();
 }
 
 int main(int argc, char** argv) {
     if (argc >= 2 && !strcmp(argv[1], "args")) {
         return check_args(argc, argv);
+    }
+    if (argc >= 2 && !strcmp(argv[1], "sigexec")) {
+        struct sigaction usr1, usr2;
+        sigaction(SIGUSR1, NULL, &usr1);
+        sigaction(SIGUSR2, NULL, &usr2);
+        return usr1.sa_handler == SIG_DFL && usr2.sa_handler == SIG_IGN ? 42 : 1;
     }
     if (argc >= 2 && !strcmp(argv[1], "fpreset")) {
         return test_fp_get_rounding() == 0 ? 42 : 1;

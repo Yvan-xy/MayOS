@@ -25,6 +25,7 @@ static void copy_pcb_stack0(struct task_struct* child_thread,
     child_thread->all_list_tag.prev = NULL;
     child_thread->all_list_tag.next = NULL;
     child_thread->pgdir = NULL;
+    signal_fork(child_thread);      // same actions, mask and group; nothing pending
 
     /* The child keeps the parent's name (memcpy above) until it calls execv. */
     ASSERT(strlen(child_thread->name) < 16);

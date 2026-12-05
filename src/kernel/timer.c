@@ -24,18 +24,38 @@ static void event_at(uint32_t when) {
     }
 }
 
-// list_traversal: wake t if its time has come, else count it for the next event
+/* list_traversal: wake t, or send it SIGALRM, if the time has come; else
+ * count it for the next event. */
 static bool run_event(list_elem* elem, intptr_t arg UNUSED) {
     struct task_struct* t = elem2entry(struct task_struct, all_list_tag, elem);
     if (t->sleeping) {
         if (tick_reached(t->wake_tick)) {
             t->sleeping = false;
-            thread_unblock(t);
+            if (t->status == TASK_BLOCKED) {    // else a signal woke it already
+                thread_unblock(t);
+            }
         } else {
             event_at(t->wake_tick);
         }
     }
+    if (t->alarm_set) {
+        if (tick_reached(t->alarm_tick)) {
+            t->alarm_set = false;
+            signal_send(t, SIGALRM);
+        } else {
+            event_at(t->alarm_tick);
+        }
+    }
     return false;
+}
+
+// ms in ticks, rounded up, in 32 bits (no 64-bit division on i386)
+static uint32_t ms_to_ticks(uint32_t ms) {
+    return ms / 1000 * HZ + DIV_ROUND_UP(ms % 1000 * HZ, 1000);
+}
+
+static uint32_t ticks_to_ms(uint32_t ticks) {
+    return ticks / HZ * 1000 + DIV_ROUND_UP(ticks % HZ * 1000, HZ);
 }
 
 /* Count the tick, wake the sleepers whose time has come, and preempt the
@@ -60,7 +80,8 @@ void timer_tick(void) {
     }
 }
 
-static uint32_t sleep_ms(uint32_t ms) {
+/* Sleep ms; a signal may cut it short if interruptible: then the ms left. */
+static uint32_t sleep_ms(uint32_t ms, bool interruptible) {
     if (ms == 0) {
         return 0;
     }
@@ -68,24 +89,50 @@ static uint32_t sleep_ms(uint32_t ms) {
         ms = MSLEEP_MAX;
     }
     struct task_struct* cur = running_thread();
+    uint32_t left = 0;
     INTR_STATUS old = close_intr();
-    // ms * HZ / 1000, rounded up, in 32 bits (no 64-bit division on i386)
-    cur->wake_tick = timer_ticks + ms / 1000 * HZ + DIV_ROUND_UP(ms % 1000 * HZ, 1000);
+    cur->wake_tick = timer_ticks + ms_to_ticks(ms);
     cur->sleeping = true;
     event_at(cur->wake_tick);
     while (cur->sleeping) {
-        thread_block(TASK_BLOCKED);
+        if (!interruptible) {
+            thread_block(TASK_BLOCKED);
+        } else if (!thread_wait(NULL, TASK_BLOCKED) && cur->sleeping) {
+            cur->sleeping = false;
+            left = tick_reached(cur->wake_tick) ? 0 : ticks_to_ms(cur->wake_tick - timer_ticks);
+        }
     }
     set_intr_status(old);
-    return 0;
+    return left;
 }
 
 uint32_t sys_msleep(uint32_t ms) {
-    return sleep_ms(ms);
+    return sleep_ms(ms, true);
 }
 
 void mtime_sleep(uint32_t ms) {
-    sleep_ms(ms);
+    sleep_ms(ms, false);
+}
+
+uint32_t sys_alarm(uint32_t seconds) {
+    struct task_struct* cur = running_thread();
+    uint32_t left = 0;
+    if (seconds > MSLEEP_MAX / 1000) {
+        seconds = MSLEEP_MAX / 1000;
+    }
+    INTR_STATUS old = close_intr();
+    if (cur->alarm_set) {
+        // whole seconds, rounded up: one due this very tick still counts
+        left = tick_reached(cur->alarm_tick) ? 1
+             : DIV_ROUND_UP(ticks_to_ms(cur->alarm_tick - timer_ticks), 1000);
+    }
+    cur->alarm_set = seconds != 0;
+    if (seconds != 0) {
+        cur->alarm_tick = timer_ticks + seconds * HZ;
+        event_at(cur->alarm_tick);
+    }
+    set_intr_status(old);
+    return left;
 }
 
 uint32_t sys_uptime(void) {
